@@ -15,6 +15,8 @@ model = ""
 # 审稿：建议换一家，避免同一个模型既当选手又当裁判
 reviewer_base_url = ""
 reviewer_model = ""
+# 审稿 Key 不写在这个文件里：换家时在面板填「审稿 Key」，它只会存进 settings.json（权限 600）。
+# 若审稿地址与出样本地址主机不同而又没有审稿 Key，插件会拒绝开跑，不会把出样本的 Key 发过去。
 
 # 必须与线上实际使用的采样温度一致，否则样本不代表她的真实表现
 temperature = 1.0
@@ -25,3 +27,10 @@ batch_size = 40
 audit_size = 40       # 二次意见样本数，0 = 关闭
 concurrency = 6
 script_timeout = 1800
+
+# 审稿阶段的健壮性
+review_timeout = 300      # 单批超时（秒）
+review_max_tokens = 8000
+review_retries = 2        # 5xx/429/超时退避重试；4xx 不重试
+review_concurrency = 2    # 同时审几批
+round_retries = 2         # 出样本部分失败时自动补跑次数（同目录续跑）

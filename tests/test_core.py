@@ -9,7 +9,14 @@ from pathlib import Path
 
 from core.hints import TAG_GUIDE, rank_tags
 from core.lint import lint_persona
-from core.reviewer import TAGS, parse_verdicts
+from core.reviewer import (
+    TAGS,
+    ReviewConfigError,
+    build_messages,
+    check_endpoint,
+    parse_verdicts,
+    resolve_reviewer,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -78,6 +85,129 @@ class VerdictParsing(unittest.TestCase):
         self.assertEqual([v["id"] for v in verdicts], ["c001"])
         self.assertTrue(any("多出来" in p for p in problems))
         self.assertTrue(any("note" in p for p in problems))
+
+    def test_persona_fail_without_note_is_rejected(self):
+        """merge_reviews 在 persona != pass 时同样要求 note，缺了整轮作废。"""
+        text = (
+            '{"id": "c001", "human": "pass", "persona": "fail", "tags": [], "note": ""}\n'
+            '{"id": "c002", "human": "pass", "persona": "fail", "tags": ["out-of-voice"], "note": "brief 说她不用敬语"}\n'
+        )
+        verdicts, problems = parse_verdicts(text, ["c001", "c002"])
+        self.assertEqual([v["id"] for v in verdicts], ["c002"])
+        self.assertTrue(any("note" in p for p in problems))
+
+
+class ReviewerKeyIsolation(unittest.TestCase):
+    """S1：审稿换了厂商时，绝不能把出样本那家的 Key 发过去。"""
+
+    def test_cross_vendor_without_reviewer_key_fails_loudly(self):
+        cfg = {
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key": "sk-sampling",
+            "model": "deepseek-chat",
+            "reviewer_base_url": "https://api.moonshot.cn/v1",
+            "reviewer_model": "kimi-k2",
+            "reviewer_api_key": "",
+        }
+        with self.assertRaises(ReviewConfigError) as ctx:
+            resolve_reviewer(cfg)
+        self.assertIn("审稿 Key", str(ctx.exception))
+
+    def test_cross_vendor_uses_reviewer_key(self):
+        target = resolve_reviewer({
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key": "sk-sampling",
+            "model": "deepseek-chat",
+            "reviewer_base_url": "https://api.moonshot.cn/v1",
+            "reviewer_model": "kimi-k2",
+            "reviewer_api_key": "sk-review",
+        })
+        self.assertEqual(target["api_key"], "sk-review")
+        self.assertEqual(target["key_source"], "reviewer")
+        self.assertFalse(target["same_vendor"])
+
+    def test_same_vendor_falls_back_to_sampling_key(self):
+        target = resolve_reviewer({
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key": "sk-sampling",
+            "model": "deepseek-chat",
+            "reviewer_base_url": "https://api.deepseek.com/v1",
+            "reviewer_model": "deepseek-reasoner",
+            "reviewer_api_key": "",
+        })
+        self.assertEqual(target["api_key"], "sk-sampling")
+        self.assertTrue(target["same_vendor"])
+
+    def test_empty_reviewer_url_means_same_endpoint(self):
+        target = resolve_reviewer({
+            "base_url": "https://api.deepseek.com/v1",
+            "api_key": "sk-sampling",
+            "model": "deepseek-chat",
+            "reviewer_base_url": "",
+            "reviewer_model": "",
+            "reviewer_api_key": "",
+        })
+        self.assertEqual(target["model"], "deepseek-chat")
+        self.assertEqual(target["api_key"], "sk-sampling")
+
+
+class EndpointPolicy(unittest.TestCase):
+    def test_rejects_plain_http_for_remote_hosts(self):
+        with self.assertRaises(ReviewConfigError):
+            check_endpoint("http://api.example.com/v1")
+
+    def test_rejects_non_http_schemes(self):
+        with self.assertRaises(ReviewConfigError):
+            check_endpoint("file:///etc/passwd")
+
+    def test_allows_https_and_local_http(self):
+        self.assertEqual(check_endpoint("https://api.deepseek.com/v1/"), "https://api.deepseek.com/v1")
+        self.assertTrue(check_endpoint("http://127.0.0.1:8080/v1"))
+        self.assertTrue(check_endpoint("http://localhost:11434/v1"))
+
+
+class ReviewerPrompt(unittest.TestCase):
+    """M1：rubric 内联、brief 进来、不再要求模型「读文件 / 写两个文件」。"""
+
+    def test_rubric_and_brief_are_inlined(self):
+        messages = build_messages(
+            "## c001\nthem: 你好\nreply: 行吧。",
+            ["c001"],
+            "RUBRIC-MARKER：human 只能 pass/meh/fail",
+            "BRIEF-MARKER：她住老城区六楼，做夜班调音。",
+            {"base_url": "https://x", "model": "m"},
+        )
+        system = messages[0]["content"]
+        self.assertIn("RUBRIC-MARKER", system)
+        self.assertIn("BRIEF-MARKER", system)
+        self.assertNotIn("brief.md", system)
+        self.assertNotIn("两个文件", system)
+        self.assertNotIn("Voice:", system)
+        self.assertIn("JSONL", system)
+
+    def test_without_brief_persona_is_not_judged(self):
+        system = build_messages("## c001", ["c001"], "rubric", "", {})[0]["content"]
+        self.assertIn("没有提供 brief", system)
+        self.assertIn("一律填 `pass`", system)
+
+
+class PanelContracts(unittest.TestCase):
+    """面板与后端的状态契约：这两个错都真实发生过一次。"""
+
+    def setUp(self):
+        self.tsx = (ROOT / "ui" / "panel.tsx").read_text(encoding="utf-8")
+
+    def test_persona_draft_starts_from_full_text(self):
+        """S2：初始值取自 persona.text（全文），不能用 preview。"""
+        self.assertIn('useLocalState("personaDraft", persona.text', self.tsx)
+        self.assertNotIn('useLocalState("personaDraft", persona.preview', self.tsx)
+
+    def test_reviewer_key_field_exists(self):
+        self.assertIn('useLocalState("reviewerKey"', self.tsx)
+        self.assertIn("reviewer_api_key: reviewerKey", self.tsx)
+
+    def test_brief_is_editable_and_saved(self):
+        self.assertIn('useLocalState("briefDraft"', self.tsx)
 
 
 class Manifest(unittest.TestCase):

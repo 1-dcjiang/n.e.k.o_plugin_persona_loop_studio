@@ -7,11 +7,17 @@
 
 面板里的每一步都对应 vendor/persona-loop 里的一个脚本，这里只负责编排、进度、
 把审稿结果翻译成人设处方。
+
+两条安全约定写在代码里，不靠文档提醒：
+
+1. 出样本的 Key 只会发给出样本那家厂商；审稿地址换了主机就必须单独填审稿 Key。
+2. 关掉 HTTP 重定向，避免 Authorization 跟着跳转跑到第三方。
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -24,6 +30,7 @@ from plugin.sdk.plugin import (
     NekoPluginBase,
     Ok,
     SdkError,
+    lifecycle,
     neko_plugin,
     plugin_entry,
     tr,
@@ -32,11 +39,20 @@ from plugin.sdk.plugin import (
 
 from .core.hints import rank_tags
 from .core.lint import lint_persona
-from .core.reviewer import patterns_md, review_batch
+from .core.reviewer import (
+    ReviewConfigError,
+    check_endpoint,
+    patterns_md,
+    resolve_reviewer,
+    review_batch,
+)
 
 PLUGIN_ROOT = Path(__file__).resolve().parent
 VENDOR = PLUGIN_ROOT / "vendor" / "persona-loop"
 SCRIPTS = VENDOR / "scripts"
+
+# 允许的取值：面板写进来的字符串里，空串一律按「不改」处理，显式 "-" 才是「清空」
+_KEEP = ""
 
 DEFAULT_SETTINGS = {
     "python": "",
@@ -54,6 +70,10 @@ DEFAULT_SETTINGS = {
     "concurrency": 6,
     "script_timeout": 1800,
     "review_timeout": 300,
+    "review_max_tokens": 8000,
+    "review_retries": 2,
+    "review_concurrency": 2,
+    "round_retries": 2,
 }
 
 STAGE_LABELS = {
@@ -96,11 +116,18 @@ class PersonaLoopStudio(NekoPluginBase):
         except Exception:
             return default
 
-    def _write_json(self, path: Path, data) -> None:
+    def _write_json(self, path: Path, data, *, private: bool = False) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        if private:
+            # settings.json 里有明文 Key：只给当前用户读写
+            with contextlib.suppress(OSError):
+                os.chmod(tmp, 0o600)
         tmp.replace(path)
+        if private:
+            with contextlib.suppress(OSError):
+                os.chmod(path, 0o600)
 
     def _settings(self) -> dict:
         s = dict(DEFAULT_SETTINGS)
@@ -126,25 +153,44 @@ class PersonaLoopStudio(NekoPluginBase):
         p = self._project / "persona.md"
         return p.read_text(encoding="utf-8") if p.exists() else ""
 
+    def _brief(self) -> str:
+        p = self._project / "brief.md"
+        return p.read_text(encoding="utf-8") if p.exists() else ""
+
     def _python(self) -> str:
         return self._settings().get("python") or sys.executable
 
+    def _api_key(self) -> str:
+        """面板里的 Key 优先；没填就回退到环境变量（这是 plugin.toml 里声明的 env:read）。"""
+        key = (self._settings().get("api_key") or "").strip()
+        if key:
+            return key
+        for name in ("NEKO_PERSONA_API_KEY", "PERSONA_API_KEY"):
+            val = (os.environ.get(name) or "").strip()
+            if val:
+                return val
+        return ""
+
     # ------------------------------------------------------------------ 快照
+    def _round_dirs(self) -> list[tuple[int, Path]]:
+        out: list[tuple[int, Path]] = []
+        for d in self._project.glob("r*"):
+            if d.is_dir() and d.name[1:].isdigit():
+                out.append((int(d.name[1:]), d))
+        return sorted(out)
+
     def _latest_round(self) -> Path | None:
-        rounds = sorted(
-            (d for d in self._project.glob("r*") if d.is_dir() and d.name[1:].isdigit()),
-            key=lambda d: int(d.name[1:]),
-        )
-        # r_final 之类不算轮次
-        return rounds[-1] if rounds else None
+        rounds = self._round_dirs()
+        return rounds[-1][1] if rounds else None
 
     def _snapshot(self) -> dict:
         persona = self._persona()
+        brief = self._brief()
         lint = lint_persona(persona) if persona else {"score": 0, "chars": 0, "checks": []}
         latest = self._latest_round()
         scores, hints, history = {}, [], []
 
-        for d in sorted(self._project.glob("r*"), key=lambda p: int(p.name[1:]) if p.name[1:].isdigit() else 0):
+        for _, d in self._round_dirs():
             sc = self._read_json(d / "scores.json", {}) or {}
             if not sc:
                 continue
@@ -159,9 +205,10 @@ class PersonaLoopStudio(NekoPluginBase):
             tags = scores.get("by_tag") or scores.get("tags") or {}
             if isinstance(tags, list):
                 tags = {row.get("tag"): row.get("n", 0) for row in tags if isinstance(row, dict)}
-            hints = rank_tags({k: int(v) for k, v in tags.items() if k}) if isinstance(tags, dict) else []
+            hints = rank_tags({k: int(v) for k, v in tags.items() if v}) if isinstance(tags, dict) else []
 
         s = self._settings()
+        from_env = not (s.get("api_key") or "").strip() and bool(self._api_key())
         return {
             "persona": {
                 "chars": lint["chars"],
@@ -170,7 +217,9 @@ class PersonaLoopStudio(NekoPluginBase):
                 "updated_at": int((self._project / "persona.md").stat().st_mtime) if persona else 0,
                 "version": len(list((self._project / "versions").glob("persona-v*.md")))
                 if (self._project / "versions").exists() else 0,
-                "preview": persona[:600],
+                # 全量人设：面板的编辑框必须从这里初始化，截断版会把长人设改短
+                "text": persona,
+                "preview": persona[:200],
             },
             "settings": {
                 "base_url": s["base_url"],
@@ -180,14 +229,21 @@ class PersonaLoopStudio(NekoPluginBase):
                 "temperature": s["temperature"],
                 "round_size": s["round_size"],
                 "batch_size": s["batch_size"],
-                "key_set": bool(s["api_key"]),
+                "key_set": bool((s.get("api_key") or "").strip()) or from_env,
+                "key_from_env": from_env,
+                "reviewer_key_set": bool((s.get("reviewer_api_key") or "").strip()),
                 "python": s["python"],
+                "brief_chars": len(brief),
+                # 没有 brief 就没有 persona 判据：面板要据此标红，而不是假装评过了
+                "review_mode": "briefed" if brief.strip() else "human-only",
             },
+            "brief": {"text": brief, "chars": len(brief)},
             "run": {**self._run, "log_tail": self._log[-40:]},
             "scores": scores,
             "hints": hints,
             "history": history,
             "workdir": str(self._project),
+            "final_done": any(self._project.glob("r*_final")),
             "vendor_missing": not (SCRIPTS / "merge_reviews.py").exists(),
         }
 
@@ -200,6 +256,29 @@ class PersonaLoopStudio(NekoPluginBase):
         })
 
     # ------------------------------------------------------------------ 子进程
+    async def _pump(self, proc: asyncio.subprocess.Process) -> int:
+        """把「读输出」和「等退出」放进同一个协程，超时才能真的截住卡住的脚本。"""
+        assert proc.stdout is not None
+        async for raw in proc.stdout:
+            line = raw.decode("utf-8", "replace").rstrip()
+            if line:
+                self._append_log(line)
+        return await proc.wait()
+
+    @staticmethod
+    def _kill(proc: asyncio.subprocess.Process | None) -> None:
+        if proc is None or proc.returncode is not None:
+            return
+        with contextlib.suppress(Exception):
+            proc.kill()
+
+    @staticmethod
+    async def _reap(proc: asyncio.subprocess.Process | None) -> None:
+        if proc is None:
+            return
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(proc.wait(), timeout=5)
+
     async def _script(self, name: str, args: list[str], stage: str, done: int, cwd: Path) -> int:
         self._run.update(stage=stage, progress=max(self._run["progress"], done - 10))
         self._push()
@@ -207,32 +286,32 @@ class PersonaLoopStudio(NekoPluginBase):
 
         env = os.environ.copy()
         st = self._settings()
+        # 只传出样本这一家的 Key；不再额外写 OPENAI_API_KEY（上游不需要，写了等于多一处泄漏点）
         env.update({
-            "PERSONA_API_KEY": st.get("api_key", ""),
+            "PERSONA_API_KEY": self._api_key(),
             "PERSONA_BASE_URL": st.get("base_url", ""),
             "PERSONA_MODEL": st.get("model", ""),
             "PYTHONUNBUFFERED": "1",
             "PYTHONIOENCODING": "utf-8",
         })
-        if st.get("api_key"):
-            env.setdefault("OPENAI_API_KEY", st["api_key"])
 
-        self._proc = await asyncio.create_subprocess_exec(
+        proc = await asyncio.create_subprocess_exec(
             self._python(), str(SCRIPTS / name), *args,
             cwd=str(cwd), env=env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
+        self._proc = proc
         try:
-            assert self._proc.stdout is not None
-            async for raw in self._proc.stdout:
-                line = raw.decode("utf-8", "replace").rstrip()
-                if line:
-                    self._append_log(line)
-            code = await asyncio.wait_for(self._proc.wait(), timeout=int(st.get("script_timeout", 1800)))
+            code = await asyncio.wait_for(self._pump(proc), timeout=int(st.get("script_timeout", 1800)))
         except asyncio.TimeoutError:
-            self._proc.kill()
+            self._kill(proc)
+            await self._reap(proc)
             self._append_log("!! 脚本超时，已终止")
             code = -1
+        except asyncio.CancelledError:
+            self._kill(proc)
+            await self._reap(proc)
+            raise
         finally:
             self._proc = None
 
@@ -253,47 +332,79 @@ class PersonaLoopStudio(NekoPluginBase):
         if self.logger:
             self.logger.debug("persona-loop | %s", line)
 
+    # ------------------------------------------------------------------ 预检
+    def _preflight(self, st: dict) -> None:
+        """开跑之前把会烧钱的问题全部拦下来。"""
+        if not self._persona().strip():
+            raise RuntimeError("还没有人设。先粘贴一份人设再跑。")
+        if not (st.get("model") or "").strip():
+            raise RuntimeError("还没填出样本用的模型名。")
+        if not self._api_key():
+            raise RuntimeError("还没填 API Key（面板里没有，环境变量里也没找到）。")
+        check_endpoint(st.get("base_url") or "", "base_url")
+        # 跨厂商又没有审稿 Key 时，这里会直接拒绝——而不是把 A 家的 Key 发给 B 家
+        resolve_reviewer({**st, "api_key": self._api_key()})
+
+    def _plan_round(self, work: Path, final: bool) -> tuple[int, Path, bool]:
+        """返回 (轮次号, 目录, 是否续跑)。上一轮没出成绩且已有产物时接着跑，不新开轮次。"""
+        if final:
+            existing = sorted(work.glob("r*_final"))
+            if existing:
+                raise RuntimeError("已经跑过最终验收（封存集只能用一次）。要重新开一份人设再来。")
+        rounds = self._round_dirs()
+        n = (rounds[-1][0] + 1) if rounds else 1
+        if not final and rounds:
+            last_n, last_d = rounds[-1]
+            incomplete = not (last_d / "scores.json").exists()
+            has_work = (last_d / "scenarios.jsonl").exists() or (last_d / "samples.jsonl").exists()
+            if incomplete and has_work:
+                return last_n, last_d, True
+        name = f"r{n}" if not final else f"r{n}_final"
+        return n, work / name, False
+
     # ------------------------------------------------------------------ 流水线
     async def _run_round(self, final: bool = False) -> None:
         self._cancel = False
         st = self._settings()
         work = self._project
         try:
-            if not self._persona().strip():
-                raise RuntimeError("还没有人设。先粘贴一份人设再跑。")
-            if not st.get("model"):
-                raise RuntimeError("还没填出样本用的模型名。")
-            if not st.get("api_key"):
-                raise RuntimeError("还没填 API Key。")
+            self._preflight(st)
 
-            rounds = [int(d.name[1:]) for d in work.glob("r*") if d.name[1:].isdigit()]
-            n = (max(rounds) + 1) if rounds else 1
-            rdir = work / (f"r{n}" if not final else f"r{n}_final")
+            n, rdir, resume = self._plan_round(work, final)
             rdir.mkdir(parents=True, exist_ok=True)
             reviews = rdir / "reviews"
             reviews.mkdir(exist_ok=True)
             self._run.update(status="running", round=n, error="", progress=3)
+            if resume:
+                self._append_log(f"接着跑第 {n} 轮（上一轮没出成绩，已出的样本会复用）")
+                self._push()
 
-            # 1) 发场景
-            size = int(st["round_size"])
-            args = [
-                "--lang", "zh",
-                "--round", str(n),
-                "--lock", str(work / "scenarios.lock.json"),
-                "--out", str(rdir / "scenarios.jsonl"),
-            ]
-            if final:
-                args.append("--final")
-            elif size <= 120:
-                args += ["--lite", "--n", str(size)]
+            # 1) 发场景（已有场景就复用：重跑会从场景池里再抽，白耗留出集）
+            if (rdir / "scenarios.jsonl").exists():
+                self._append_log("场景已存在，跳过发场景")
+                self._run["progress"] = 12
             else:
-                args += ["--n", str(size)]
-            code = await self._script("make_scenarios.py", args, "scenarios", 12, work)
-            if code != 0:
-                raise RuntimeError("发场景失败，见日志")
+                size = int(st["round_size"])
+                args = [
+                    "--lang", "zh",
+                    "--round", str(n),
+                    "--lock", str(work / "scenarios.lock.json"),
+                    "--out", str(rdir / "scenarios.jsonl"),
+                ]
+                if final:
+                    args.append("--final")
+                elif size <= 120:
+                    args += ["--lite", "--n", str(size)]
+                else:
+                    args += ["--n", str(size)]
+                code = await self._script("make_scenarios.py", args, "scenarios", 12, work)
+                if code != 0:
+                    raise RuntimeError("发场景失败，见日志")
+                if self._cancel:
+                    raise asyncio.CancelledError()
 
-            # 2) 出样本
-            code = await self._script("gen_samples.py", [
+            # 2) 出样本：部分失败时脚本自己支持续跑（已写进同一文件），重试再不行就保留现场
+            gen_args = [
                 "--persona", str(work / "persona.md"),
                 "--scenarios", str(rdir / "scenarios.jsonl"),
                 "--out", str(rdir / "samples.jsonl"),
@@ -302,11 +413,27 @@ class PersonaLoopStudio(NekoPluginBase):
                 "--temperature", str(st["temperature"]),
                 "--max-tokens", str(int(st["max_tokens"])),
                 "--concurrency", str(int(st["concurrency"])),
-            ], "samples", 55, work)
+            ]
+            attempts = 1 + max(0, int(st.get("round_retries", 2)))
+            code = 1
+            for i in range(attempts):
+                code = await self._script("gen_samples.py", gen_args, "samples", 55, work)
+                if code == 0:
+                    break
+                if code == 2:
+                    raise RuntimeError("出样本全部失败：先确认模型名、地址和 Key，再点一次「跑一轮」。")
+                if self._cancel:
+                    raise asyncio.CancelledError()
+                if i < attempts - 1:
+                    self._append_log(f"有样本没出成，第 {i + 1} 次重试（只补缺的那几条）")
+                    await asyncio.sleep(2)
             if code != 0:
-                raise RuntimeError("出样本失败，见日志")
+                raise RuntimeError(
+                    "还有样本没出成（脚本退出码 1）。再点一次「跑一轮」会接着跑同一轮、只补缺的几条，"
+                    "不会重新开始，也不会多耗留出集。"
+                )
 
-            # 3) 静态检查
+            # 3) 静态检查（只做参考，不拦流程）
             await self._script("lint_samples.py", [
                 str(rdir / "samples.jsonl"), "--out", str(rdir / "lint.json"),
             ], "lint", 60, work)
@@ -324,20 +451,21 @@ class PersonaLoopStudio(NekoPluginBase):
             await self._review(reviews)
 
             # 6) 合并
-            prev = None
-            for d in sorted(work.glob("r*")):
-                if d != rdir and (d / "scores.json").exists() and (prev is None or d.stat().st_mtime > prev.stat().st_mtime):
-                    prev = d
+            prev = self._prev_round(rdir)
             merge_args = [str(rdir)]
             if prev:
                 merge_args += ["--prev", str(prev / "scores.json")]
             if final:
                 merge_args += ["--final"]
-            await self._script("merge_reviews.py", merge_args, "merge", 96, work)
+            code = await self._script("merge_reviews.py", merge_args, "merge", 96, work)
+            if code != 0:
+                raise RuntimeError("合并报告失败（退出码非 0），本轮判词还在 reviews/ 里，见日志")
+            if not (rdir / "scores.json").exists():
+                raise RuntimeError("合并跑完了但没有 scores.json，看日志里的 problem 行")
 
             self._run.update(status="done", stage="merge", progress=100, error="")
         except asyncio.CancelledError:
-            self._run.update(status="cancelled", error="已取消")
+            self._run.update(status="cancelled", error="已取消（已出的样本保留，下次接着跑）")
             raise
         except Exception as exc:  # noqa: BLE001
             self._run.update(status="failed", error=str(exc))
@@ -346,44 +474,105 @@ class PersonaLoopStudio(NekoPluginBase):
             self._push()
             self._task = None
 
+    def _prev_round(self, rdir: Path) -> Path | None:
+        """按轮次编号找上一轮（不用 mtime：重跑旧轮会选错）。"""
+        cur = rdir.name[1:].split("_")[0]
+        cur_n = int(cur) if cur.isdigit() else 10 ** 9
+        best: tuple[int, Path] | None = None
+        for n, d in self._round_dirs():
+            if d == rdir or n >= cur_n:
+                continue
+            if (d / "scores.json").exists():
+                best = (n, d)
+        return best[1] if best else None
+
     async def _review(self, reviews: Path) -> None:
         st = self._settings()
-        rubric_path = VENDOR / "agents" / "reviewer.md"
+        rubric_path = VENDOR / "references" / "review-rubric.md"
         rubric = rubric_path.read_text(encoding="utf-8") if rubric_path.exists() else ""
+        if not rubric:
+            self._append_log("!! 找不到 references/review-rubric.md，这次只用通用标准判 human")
+        brief = self._brief()
+        if not brief.strip():
+            self._append_log("!! 没有填 brief：persona 项没有判据，本轮 persona 通过率不可信")
+
         manifest = self._read_json(reviews / "batches.json", {}) or {}
         batches = manifest.get("batches", {}) or {}
         audits = manifest.get("audits", {}) or {}
         total = max(len(batches) + len(audits), 1)
-        i = 0
+        done = 0
+        sem = asyncio.Semaphore(max(1, int(st.get("review_concurrency", 2))))
+        retries = max(0, int(st.get("review_retries", 2)))
 
-        async def judge(name: str, ids: list[str], target: Path) -> None:
-            nonlocal i
-            md = (reviews / f"{name}.md").read_text(encoding="utf-8")
-            verdicts, problems = await asyncio.to_thread(
-                review_batch, md, ids, rubric, st
-            )
+        async def judge(name: str, ids: list[str]) -> None:
+            nonlocal done
+            target = reviews / f"{name}.verdicts.jsonl"
+            if target.exists() and target.stat().st_size > 0:
+                self._append_log(f"{name} 已有判词，跳过（不重复花钱）")
+                done += 1
+                self._run["progress"] = 66 + int(28 * done / total)
+                self._push()
+                return
+            md_path = reviews / f"{name}.md"
+            if not md_path.exists():
+                raise RuntimeError(f"缺少 {md_path.name}，批次文件不完整")
+            md = md_path.read_text(encoding="utf-8")
+            async with sem:
+                for attempt in range(retries + 1):
+                    if self._cancel:
+                        raise asyncio.CancelledError()
+                    try:
+                        verdicts, problems = await asyncio.to_thread(
+                            review_batch, md, ids, rubric, st, brief
+                        )
+                    except ReviewConfigError:
+                        raise  # 配置问题重试没用
+                    except Exception as exc:  # noqa: BLE001
+                        if attempt >= retries:
+                            raise RuntimeError(f"{name} 审稿失败（重试 {retries} 次）: {exc}") from exc
+                        self._append_log(f"{name} 第 {attempt + 1} 次审稿失败：{exc}；稍后重试")
+                        await asyncio.sleep(min(2 ** attempt, 8))
+                        continue
+                    got = {v["id"] for v in verdicts}
+                    missing = [i for i in ids if i not in got]
+                    if missing and attempt < retries:
+                        self._append_log(f"{name} 漏判 {len(missing)} 条，重试这一批")
+                        await asyncio.sleep(1)
+                        continue
+                    if missing:
+                        raise RuntimeError(f"{name} 漏判 {len(missing)} 条（重试已用尽）")
+                    break
             lines = "\n".join(json.dumps(v, ensure_ascii=False) for v in verdicts)
             target.write_text(lines + ("\n" if lines else ""), encoding="utf-8")
             (reviews / f"{name}.patterns.md").write_text(patterns_md(name, verdicts), encoding="utf-8")
             if problems:
                 self._append_log(f"[{name}] {len(problems)} 处告警: {problems[0]}")
-            i += 1
-            self._run["progress"] = 66 + int(28 * i / total)
+            done += 1
+            self._run["progress"] = 66 + int(28 * done / total)
             self._run["stage"] = "review"
             self._push()
 
         # 先正批，再 audit（第二次意见用来算审稿人自己的一致率）
         for name, ids in batches.items():
-            if self._cancel:
-                raise RuntimeError("已取消")
-            await judge(name, ids, reviews / f"{name}.verdicts.jsonl")
+            await judge(name, ids)
             self._append_log(f"审完 {name}（{len(ids)} 条）")
-
         for name, ids in audits.items():
-            if self._cancel:
-                raise RuntimeError("已取消")
-            await judge(name, ids, reviews / f"{name}.verdicts.jsonl")
+            await judge(name, ids)
             self._append_log(f"复审 {name}（{len(ids)} 条）")
+
+    # ------------------------------------------------------------------ 生命周期
+    @lifecycle(id="shutdown")
+    async def on_shutdown(self, **_):
+        """插件停止/重载时收尾：不留孤儿脚本在后台继续烧钱。"""
+        self._cancel = True
+        task = self._task
+        self._task = None
+        if task is not None and not task.done():
+            task.cancel()
+        proc = self._proc
+        self._proc = None
+        self._kill(proc)
+        return None
 
     # ------------------------------------------------------------------ UI 上下文
     @ui.context(id="studio", title=tr("context.title", default="人设调校台"))
@@ -405,19 +594,23 @@ class PersonaLoopStudio(NekoPluginBase):
         llm_result_fields=["score", "chars"],
     )
     async def save_persona(self, text: str = "", **_):
+        if self._task and not self._task.done():
+            return Err(SdkError("正在跑一轮，先点「停止」再改人设——否则这一轮的样本会出自两个人设"))
         text = (text or "").strip()
         if not text:
             return Err(SdkError("人设不能为空"))
         work = self._project
-        versions = work / "versions"
-        versions.mkdir(exist_ok=True)
-        if (work / "persona.md").exists():
-            n = len(list(versions.glob("persona-v*.md"))) + 1
-            shutil.copyfile(work / "persona.md", versions / f"persona-v{n}.md")
-        (work / "persona.md").write_text(text + "\n", encoding="utf-8")
+        old = self._persona().strip()
+        if old != text:
+            versions = work / "versions"
+            versions.mkdir(exist_ok=True)
+            if (work / "persona.md").exists():
+                n = len(list(versions.glob("persona-v*.md"))) + 1
+                shutil.copyfile(work / "persona.md", versions / f"persona-v{n}.md")
+            (work / "persona.md").write_text(text + "\n", encoding="utf-8")
         lint = lint_persona(text)
-        self._run["status"] = "idle"
-        return Ok({"score": lint["score"], "chars": lint["chars"], "checks": lint["checks"]})
+        return Ok({"score": lint["score"], "chars": lint["chars"], "checks": lint["checks"],
+                   "changed": old != text})
 
     @ui.action(label=tr("actions.saveSettings.label", default="保存设置"), tone="primary",
                group="setup", order=10, refresh_context=True)
@@ -434,21 +627,34 @@ class PersonaLoopStudio(NekoPluginBase):
                 "reviewer_base_url": {"type": "string"},
                 "reviewer_api_key": {"type": "string"},
                 "reviewer_model": {"type": "string"},
+                "brief": {"type": "string"},
             },
         },
         llm_result_fields=["ok"],
     )
     async def save_settings(self, base_url: str = None, api_key: str = None, model: str = None,
                            reviewer_base_url: str = None, reviewer_api_key: str = None,
-                           reviewer_model: str = None, **_):
+                           reviewer_model: str = None, brief: str = None, **_):
+        if self._task and not self._task.done():
+            return Err(SdkError("正在跑一轮，等这一轮结束再改设置"))
         cur = self._settings()
+        # 空串 = 不改（面板状态晚加载时不该把已有配置清空）；显式 "-" = 清空
         for key, val in {
             "base_url": base_url, "model": model,
             "reviewer_base_url": reviewer_base_url, "reviewer_model": reviewer_model,
         }.items():
-            if val is not None:
-                cur[key] = str(val).strip()
-        # Key 单独处理：空字符串表示「不改」，显式 "-" 表示清空
+            if val is None:
+                continue
+            val = str(val).strip()
+            if val == "-":
+                cur[key] = ""
+            elif val:
+                if key in ("base_url", "reviewer_base_url"):
+                    try:
+                        val = check_endpoint(val, key)
+                    except ReviewConfigError as exc:
+                        return Err(SdkError(str(exc)))
+                cur[key] = val
         for key, val in {"api_key": api_key, "reviewer_api_key": reviewer_api_key}.items():
             if val is None:
                 continue
@@ -457,8 +663,20 @@ class PersonaLoopStudio(NekoPluginBase):
                 cur[key] = ""
             elif val:
                 cur[key] = val
-        self._write_json(self._data / "settings.json", cur)
-        return Ok({"ok": True, "key_set": bool(cur["api_key"])})
+        if brief is not None:
+            bt = str(brief)
+            if bt.strip() == "-":
+                with contextlib.suppress(FileNotFoundError):
+                    (self._project / "brief.md").unlink()
+            elif bt.strip():
+                (self._project / "brief.md").write_text(bt.strip() + "\n", encoding="utf-8")
+
+        self._write_json(self._data / "settings.json", cur, private=True)
+        return Ok({
+            "ok": True,
+            "key_set": bool(cur["api_key"]) or bool(self._api_key()),
+            "reviewer_key_set": bool((cur.get("reviewer_api_key") or "").strip()),
+        })
 
     @ui.action(label=tr("actions.runRound.label", default="跑一轮"), tone="success",
                group="run", order=10, refresh_context=True)
@@ -477,6 +695,12 @@ class PersonaLoopStudio(NekoPluginBase):
     async def run_round(self, final: bool = False, **_):
         if self._task and not self._task.done():
             return Err(SdkError("已经有一轮在跑了"))
+        # 先在花钱之前把配置问题拦下来
+        try:
+            self._preflight(self._settings())
+            self._plan_round(self._project, bool(final))
+        except Exception as exc:  # noqa: BLE001
+            return Err(SdkError(str(exc)))
         self._log.clear()
         self._run.update(status="running", stage="", progress=1, error="")
         self._push()
@@ -493,15 +717,15 @@ class PersonaLoopStudio(NekoPluginBase):
         llm_result_fields=["status"],
     )
     async def cancel_run(self, **_):
+        running = bool(self._task and not self._task.done())
+        if not running and not (self._proc and self._proc.returncode is None):
+            return Ok({"status": "idle"})
         self._cancel = True
-        if self._proc and self._proc.returncode is None:
-            try:
-                self._proc.kill()
-            except Exception:
-                pass
-        if self._task and not self._task.done():
-            self._task.cancel()
-        self._run.update(status="cancelled", error="已取消")
+        self._kill(self._proc)
+        if running:
+            self._task.cancel()  # type: ignore[union-attr]
+        self._run.update(status="cancelled", error="已取消（已出的样本保留，下次接着跑）")
+        self._push()
         return Ok({"status": "cancelled"})
 
     @ui.action(label=tr("actions.poll.label", default="刷新状态"), group="run", order=30, refresh_context=True)

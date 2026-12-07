@@ -33,12 +33,26 @@ persona ──▶ static lint (free, instant)
 - **Static lint**: 19 deterministic rules aimed at writing that *always* breaks character
   (assistant vocabulary, absolutes, no sample line, the persona itself written in markdown so the
   replies come back as lists…).
-- **Blind review**: the reviewer only receives `batch-NN.md` (what they said, what she replied) —
-  no persona, no previous score.
+- **Blind review**: the reviewer receives `batch-NN.md` (what they said, what she replied) plus a
+  **brief** (who she is supposed to be) — never the persona draft itself, never the previous score.
+  The criteria are upstream's `references/review-rubric.md`, inlined into the system prompt; the
+  model is not asked to "read files".
 - **Diagnosis**: each of the 26 tags maps to *symptom / the exact persona line to change / usual
   root cause*. Not just a score.
 - **No score farming**: scenario pools are locked; used scenarios never repeat, so a re-test uses
   fresh material.
+
+### What 0.1.1 fixes
+
+1. **No cross-vendor key fallback.** When the reviewer host differs from the sampling host, a
+   reviewer key is mandatory; the round refuses to start instead of sending vendor A's key to
+   vendor B.
+2. **Long personas are no longer truncated.** The editor initialises from the full persona text
+   (it used to initialise from a 600-character preview, so saving a longer persona wrote the
+   shortened version back).
+3. **The blind review has criteria.** The rubric is inlined and an explicit *brief* field was
+   added; without a brief the round degrades to human-likeness only and the panel marks the
+   in-character rate as *not judged* instead of reporting an optimistic number.
 
 ## Layout
 
@@ -104,7 +118,7 @@ Local install (either):
 Tests:
 
 ```bash
-python -m unittest discover -s tests -t .   # 12 unit tests, offline
+python -m unittest discover -s tests -t .   # 25 unit tests, offline (key isolation, URL policy, prompt contract)
 python -m tests.smoke_pipeline               # full pipeline smoke test, offline
 ```
 
@@ -115,7 +129,7 @@ templates produced by `neko-plugin setup-repo --git --github-actions` (they carr
 ```bash
 neko-plugin check . --release              # manifest, permissions, clean working tree
 git push                                   # let verify.yml go green before tagging
-git tag v0.1.0 && git push origin v0.1.0   # release.yml builds the .neko-plugin and creates the Release
+git tag v0.1.1 && git push origin v0.1.1   # release.yml builds the .neko-plugin and creates the Release
 ```
 
 The Release is built by the reusable workflow
@@ -125,11 +139,18 @@ attestation; the Market submission itself happens at <https://market.project-nek
 ## Known limitations
 
 - **Keys are stored in plain text** in the plugin data directory
-  (`<data root>/plugins/persona_loop_studio/data/settings.json`). It is a local file, but do not
-  copy it into shared folders.
+  (`<data root>/plugins/persona_loop_studio/data/settings.json`), with file mode 600 (owner only).
+  Still plain text: do not copy it into shared folders or cloud drives.
+- **Editing defaults in `plugin.toml` only affects keys the panel has not saved yet** — once you
+  hit "Save settings", `settings.json` owns those fields.
 - **The reviewer is not a human.** Agreement is estimated with a second opinion; absolute scores
   are weak, trends and tag distribution are the signal.
-- **Final check** (`--final`) uses the sealed set and can only be run once. Start a new persona
-  version afterwards.
+- **Without a brief the in-character rate is meaningless**: the panel marks it "not judged".
+- **Custom scenarios (`--custom / --fresh`) have no panel entry point**: you have to call the
+  upstream script yourself, or add them to `scenarios.lock.json`.
+- **Final check** (`--final`) uses the sealed set and can only be run once (the plugin blocks a
+  second attempt). Start a new persona version afterwards.
 - **Chinese scenario bank only.** `assets/scenarios/en.txt` exists but the UI copy and the quickstart
   are Chinese-first.
+- **https only**: plain http is accepted for loopback addresses only, and redirects are not followed
+  (so the Authorization header cannot leak through a 30x).

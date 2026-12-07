@@ -39,6 +39,7 @@ type PersonaState = {
   score?: number
   checks?: PersonaCheck[]
   version?: number
+  text?: string
   preview?: string
 }
 
@@ -51,7 +52,11 @@ type SettingsState = {
   round_size?: number
   batch_size?: number
   key_set?: boolean
+  key_from_env?: boolean
+  reviewer_key_set?: boolean
   python?: string
+  brief_chars?: number
+  review_mode?: "briefed" | "human-only"
 }
 
 type RunState = {
@@ -75,21 +80,23 @@ type Hint = {
 type StudioState = {
   persona?: PersonaState
   settings?: SettingsState
+  brief?: { text?: string; chars?: number }
   run?: RunState
   scores?: Record<string, any>
   hints?: Hint[]
   history?: Array<{ round?: string; human_pass?: number; persona_pass?: number; samples?: number }>
   workdir?: string
+  final_done?: boolean
   vendor_missing?: boolean
 }
 
-const STAGE_LABEL: Record<string, string> = {
-  scenarios: "发场景",
-  samples: "出样本",
-  lint: "静态检查",
-  split: "切批次",
-  review: "盲审",
-  merge: "出报告",
+const hostOf = (url?: string) => {
+  if (!url) return ""
+  try {
+    return new URL(url).host.toLowerCase()
+  } catch {
+    return ""
+  }
 }
 
 const pct = (value?: number) =>
@@ -108,12 +115,15 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
   const checks = Array.isArray(persona.checks) ? persona.checks : []
   const logTail = Array.isArray(run.log_tail) ? run.log_tail : []
 
-  const [draft, setDraft] = props.useLocalState("personaDraft", persona.preview || "")
+  // 全量人设：不能用 preview 当初始值，否则长人设一保存就被截断
+  const [draft, setDraft] = props.useLocalState("personaDraft", persona.text || "")
   const [baseUrl, setBaseUrl] = props.useLocalState("baseUrl", settings.base_url || "")
   const [model, setModel] = props.useLocalState("model", settings.model || "")
   const [apiKey, setApiKey] = props.useLocalState("apiKey", "")
   const [reviewerModel, setReviewerModel] = props.useLocalState("reviewerModel", settings.reviewer_model || "")
   const [reviewerBaseUrl, setReviewerBaseUrl] = props.useLocalState("reviewerBaseUrl", settings.reviewer_base_url || "")
+  const [reviewerKey, setReviewerKey] = props.useLocalState("reviewerKey", "")
+  const [brief, setBrief] = props.useLocalState("briefDraft", safe.brief?.text || "")
 
   const busy = run.status === "running"
 
@@ -128,6 +138,7 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
     }
   }
 
+  const stageLabel = (stage?: string) => (stage ? t(`panel.stage.${stage}`) || stage : "")
   const currentStep = !persona.chars ? 1 : !settings.model ? 2 : busy ? 4 : scores.human_pass === undefined ? 3 : 6
 
   const humanPass = typeof scores.human_pass === "number" ? scores.human_pass : undefined
@@ -139,6 +150,13 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
     ? Object.entries(scores.gate).filter(([, ok]) => !ok).map(([name]) => name)
     : []
 
+  const reviewerBase = reviewerBaseUrl || settings.reviewer_base_url || ""
+  const samplingHost = hostOf(baseUrl || settings.base_url)
+  const reviewerHost = hostOf(reviewerBase)
+  const crossVendor = Boolean(reviewerHost && samplingHost && reviewerHost !== samplingHost)
+  const reviewerKeyMissing = crossVendor && !settings.reviewer_key_set && !reviewerKey.trim()
+  const humanOnly = settings.review_mode === "human-only"
+
   return (
     <Page
       title={t("panel.title")}
@@ -148,8 +166,8 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
         <ToolbarGroup>
           <Text>
             {t("panel.status")}: <strong>{run.status || "idle"}</strong>
-            {run.stage ? ` · ${STAGE_LABEL[run.stage] || run.stage}` : ""}
-            {run.round ? ` · 第 ${run.round} 轮` : ""}
+            {run.stage ? ` · ${stageLabel(run.stage)}` : ""}
+            {run.round ? ` · ${t("panel.run.round", { n: run.round })}` : ""}
           </Text>
         </ToolbarGroup>
         <ToolbarGroup>
@@ -257,7 +275,13 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
               <Input
                 value={apiKey}
                 type="password"
-                placeholder={settings.key_set ? t("panel.model.keySet") : "sk-..."}
+                placeholder={
+                  settings.key_set
+                    ? settings.key_from_env
+                      ? t("panel.model.keyFromEnv")
+                      : t("panel.model.keySet")
+                    : "sk-..."
+                }
                 onChange={(event: any) => setApiKey(event?.target?.value ?? event ?? "")}
               />
             </Field>
@@ -278,7 +302,28 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
                 onChange={(event: any) => setReviewerBaseUrl(event?.target?.value ?? event ?? "")}
               />
             </Field>
+            <Field label={t("panel.model.reviewerKey")}>
+              <Input
+                value={reviewerKey}
+                type="password"
+                placeholder={settings.reviewer_key_set ? t("panel.model.keySet") : "sk-..."}
+                onChange={(event: any) => setReviewerKey(event?.target?.value ?? event ?? "")}
+              />
+            </Field>
             <Tip>{t("panel.model.reviewerTip")}</Tip>
+            {reviewerKeyMissing ? <Warning>{t("panel.model.reviewerKeyNeeded")}</Warning> : null}
+
+            <Divider />
+
+            <Field label={t("panel.model.brief")}>
+              <Textarea
+                value={brief}
+                rows={6}
+                placeholder={t("panel.model.briefPlaceholder")}
+                onChange={(event: any) => setBrief(event?.target?.value ?? event ?? "")}
+              />
+            </Field>
+            <Tip>{t("panel.model.briefTip")}</Tip>
 
             <Button
               tone="primary"
@@ -290,6 +335,8 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
                   api_key: apiKey,
                   reviewer_model: reviewerModel,
                   reviewer_base_url: reviewerBaseUrl,
+                  reviewer_api_key: reviewerKey,
+                  brief,
                 })
               }
             >
@@ -302,7 +349,7 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
       <Card title={t("panel.run.title")}>
         <Stack>
           <Progress
-            label={run.stage ? STAGE_LABEL[run.stage] || run.stage : t("panel.run.idle")}
+            label={run.stage ? stageLabel(run.stage) : t("panel.run.idle")}
             value={run.progress || 0}
           />
           <Toolbar>
@@ -332,6 +379,7 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
 
       <Grid cols={2}>
         <Card title={t("panel.score.title")}>
+          {humanOnly ? <Warning>{t("panel.score.humanOnlyWarn")}</Warning> : null}
           {humanPass === undefined ? (
             <EmptyState title={t("panel.score.empty")} description={t("panel.score.emptyBody")} />
           ) : (
@@ -340,10 +388,18 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
                 items={[
                   { label: t("panel.score.humanPass"), value: pct(humanPass) },
                   { label: t("panel.score.ci"), value: ci ? `${pct(ci[0])} ~ ${pct(ci[1])}` : "-" },
-                  { label: t("panel.score.personaPass"), value: pct(personaPass) },
+                  {
+                    label: t("panel.score.personaPass"),
+                    value: humanOnly ? t("panel.score.notJudged") : pct(personaPass),
+                  },
                   { label: t("panel.score.flat"), value: pct(scores.flat) },
                   { label: t("panel.score.holdoutGap"), value: pct(scores.holdout_gap) },
-                  { label: t("panel.score.gate"), value: gateFails.length ? `${t("panel.score.gateFail")} · ${gateFails.length}` : t("panel.score.gatePass") },
+                  {
+                    label: t("panel.score.gate"),
+                    value: gateFails.length
+                      ? `${t("panel.score.gateFail")} · ${gateFails.length}`
+                      : t("panel.score.gatePass"),
+                  },
                 ]}
               />
               <Text>
@@ -387,7 +443,8 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
           <Stack>
             {history.map((row) => (
               <Text key={row.round}>
-                {row.round} · {t("panel.stats.humanPass")} {pct(row.human_pass)} · persona {pct(row.persona_pass)} · {row.samples ?? 0} 条
+                {row.round} · {t("panel.stats.humanPass")} {pct(row.human_pass)} · persona {pct(row.persona_pass)} ·{" "}
+                {t("panel.history.samples", { n: row.samples ?? 0 })}
               </Text>
             ))}
           </Stack>

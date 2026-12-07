@@ -33,6 +33,38 @@
       "description": "盲审用的模型。留空则沿用出样本模型（不推荐）。",
       "default": ""
     },
+    "review_timeout": {
+      "type": "integer",
+      "title": "单批审稿超时（秒）",
+      "description": "一批样本审不完全就判超时；会自动重试若干次。",
+      "default": 300,
+      "minimum": 30,
+      "maximum": 3600
+    },
+    "review_retries": {
+      "type": "integer",
+      "title": "审稿重试次数",
+      "description": "5xx / 429 / 超时会退避重试；401、400 这类配置错误不重试。",
+      "default": 2,
+      "minimum": 0,
+      "maximum": 5
+    },
+    "review_concurrency": {
+      "type": "integer",
+      "title": "审稿并发批数",
+      "description": "同时审几批。调大省时间，但更容易被限流。",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 8
+    },
+    "round_retries": {
+      "type": "integer",
+      "title": "出样本补跑次数",
+      "description": "部分样本失败时自动补跑（只补缺的），仍失败则保留现场，下次点「跑一轮」接着跑同一轮。",
+      "default": 2,
+      "minimum": 0,
+      "maximum": 5
+    },
     "temperature": {
       "type": "number",
       "title": "采样温度",

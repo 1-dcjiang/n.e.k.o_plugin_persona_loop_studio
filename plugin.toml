@@ -3,7 +3,7 @@ id = "persona_loop_studio"
 name = "人设调校台"
 type = "plugin"
 passive = true
-version = "0.1.0"
+version = "0.1.1"
 entry = "plugin.plugins.persona_loop_studio:PersonaLoopStudio"
 
 description = """
@@ -20,7 +20,8 @@ keywords = [
 ]
 
 [plugin.author]
-name = "N.E.K.O community"
+name = "1-dcjiang"
+url = "https://github.com/1-dcjiang"
 
 [plugin.sdk]
 recommended = ">=0.1.0,<0.2.0"
@@ -71,6 +72,11 @@ batch_size = 40
 audit_size = 40
 concurrency = 6
 script_timeout = 1800
+review_timeout = 300
+review_max_tokens = 8000
+review_retries = 2          # 单批审稿失败重试次数（5xx/超时可重试，4xx 不重试）
+review_concurrency = 2      # 同时审几批；调大省时间，但更容易撞限流
+round_retries = 2           # 出样本部分失败时自动补跑次数（同一目录续跑）
 
 # ---------------------------------------------------------------- 权限声明
 #

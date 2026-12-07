@@ -44,17 +44,32 @@
       "model": "出样本模型",
       "key": "API Key",
       "keySet": "已保存（留空则不修改）",
+      "keyFromEnv": "从环境变量读取（留空则保持）",
       "reviewerModel": "审稿模型",
       "reviewerHint": "留空则沿用出样本模型（不推荐）",
       "reviewerBaseUrl": "审稿 API 地址",
       "sameAsBase": "留空则与上面相同",
-      "reviewerTip": "审稿模型换一家更可靠：同一个模型既当选手又当裁判，分数会虚高。",
+      "reviewerKey": "审稿 Key",
+      "reviewerKeyNeeded": "审稿地址和出样本地址不是同一家：必须单独填审稿 Key。出样本那家的 Key 不会、也不该被发到这里。",
+      "reviewerTip": "审稿模型换一家更可靠：同一个模型既当选手又当裁判，分数会虚高。换家时记得填上那家的 Key。",
+      "brief": "角色设定（brief）",
+      "briefPlaceholder": "审稿人要判断「像不像这个人」，需要知道她是谁、有哪些设定事实和底线。这些写在这里，人设原文不会给审稿人看。",
+      "briefTip": "留空也能跑，但 persona 一致率就没有判据：面板会标记该指标不可信。",
       "save": "保存设置"
+    },
+    "stage": {
+      "scenarios": "发场景",
+      "samples": "出样本",
+      "lint": "静态检查",
+      "split": "切批次",
+      "review": "盲审",
+      "merge": "出报告"
     },
     "run": {
       "title": "跑一轮",
       "idle": "空闲",
       "start": "开始跑一轮",
+      "round": "第 {n} 轮",
       "stop": "停止",
       "openFolder": "打开运行目录",
       "costHint": "本轮约 {n} 条样本，会产生相应 API 费用；先跑一次确认能用再加量。",
@@ -67,6 +82,8 @@
       "humanPass": "人类感通过",
       "ci": "95% 区间",
       "personaPass": "人设一致",
+      "notJudged": "未判定（缺 brief）",
+      "humanOnlyWarn": "没有填 brief：这一轮只判了「像不像人」，persona 一致率没有判据，不要拿它下结论。",
       "flat": "平淡占比",
       "holdoutGap": "留出集落差",
       "gate": "闸门",
@@ -83,6 +100,7 @@
     "history": {
       "title": "历史",
       "empty": "还没有历史轮次。",
+      "samples": "{n} 条",
       "workdir": "运行目录："
     }
   },

@@ -28,9 +28,15 @@
 ```
 
 - **静态体检**：19 条确定性规则，专挑「必然出戏」的写法（助手词、绝对化、没有台词样例、人设自身用 markdown 导致回复带列表……）。
-- **盲审**：审稿模型只拿到 `batch-NN.md`（对方说什么 + 她回什么），拿不到人设、拿不到上一轮分数。
+- **盲审**：审稿模型只拿到 `batch-NN.md`（对方说什么 + 她回什么）和一份 **brief**（她应该是谁）；拿不到人设原文、拿不到上一轮分数。判据是上游 `references/review-rubric.md` 全文内联进系统提示，不要求模型去「读文件」。
 - **病根与处方**：26 个标签每个都对应「表现 / 该动人设哪一句 / 常见根因」，不是给个分数就完事。
 - **防刷分**：场景有 lock 文件，用过的不会再抽；改完人设换新场景复测。
+
+### 0.1.1 修掉的三件事
+
+1. **审稿 Key 不再跨厂商回退**：`reviewer_base_url` 与 `base_url` 主机不同时，必须单独填审稿 Key，否则开跑前直接拒绝——不会把 A 家的 Key 当 Bearer 发给 B 家。
+2. **长人设不再被截断**：面板编辑框用全量人设初始化（之前用 600 字预览当时初始值，人设超过 600 字一保存就被写短）。
+3. **盲审有判据了**：rubric 内联 + 新增 brief 输入；没有 brief 时明确降级为「只判人类感」，面板把 persona 指标标成「未判定」，不再给一个偏乐观的数。
 
 ## 目录
 
@@ -89,7 +95,7 @@ persona_loop_studio/
 测试：
 
 ```bash
-python -m unittest discover -s tests -t .   # 12 个单测，不联网
+python -m unittest discover -s tests -t .   # 25 个单测，不联网（含审稿 Key 隔离、URL 策略、prompt 契约）
 python -m tests.smoke_pipeline               # 整链路烟测，不联网，会打印 scores.json 关键字段
 ```
 
@@ -100,7 +106,7 @@ python -m tests.smoke_pipeline               # 整链路烟测，不联网，会
 ```bash
 neko-plugin check . --release     # 发版前自检：清单、权限、仓库整洁度
 git push                          # 推 tag 之前先让 verify.yml 跑绿
-git tag v0.1.0 && git push origin v0.1.0   # release.yml 构建 .neko-plugin 并建 Release
+git tag v0.1.1 && git push origin v0.1.1   # release.yml 构建 .neko-plugin 并建 Release
 ```
 
 Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main`
@@ -108,7 +114,11 @@ Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-mar
 
 ## 已知限制
 
-- **Key 存明文**：写在插件数据目录的 `settings.json` 里（`<数据根>/plugins/persona_loop_studio/data/`）。这是本机文件，但不要把它拷进共享目录。
+- **Key 存明文**：写在插件数据目录的 `settings.json` 里（`<数据根>/plugins/persona_loop_studio/data/`），文件权限已收紧到 600（仅当前用户可读）。仍是明文，别把它拷进共享目录或云盘。
+- **手动改 `plugin.toml` 的默认值只对没被面板保存过的键生效**：面板点过「保存设置」之后，`settings.json` 会接管这些字段。
 - **审稿人不是人**：它的一致性靠二次意见估计，不保证绝对准确。分数绝对值意义有限，趋势和标签分布才是重点。
-- **最终验收**：`--final` 会用封存集，只能跑一次，跑完请新建人设版本再继续。
+- **没有 brief 时 persona 指标不可信**：面板会标成「未判定」，别拿它下结论。
+- **自定义场景（`--custom / --fresh`）没有面板入口**：要按角色补场景，得直接改上游脚本调用，或在 `scenarios.lock.json` 里加。
+- **最终验收**：`--final` 会用封存集，只能跑一次（插件会拦住第二次），跑完请新建人设版本再继续。
 - **仅中文场景库**：内置语料是 `zh.txt`；要英文场景得自己在 `assets/scenarios/en.txt` 里补。
+- **只连 https**：除本机地址外不接受 http，也不跟随重定向（避免 Key 跟着跳转泄漏）。

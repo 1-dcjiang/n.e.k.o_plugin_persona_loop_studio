@@ -44,17 +44,32 @@
       "model": "Generation model",
       "key": "API key",
       "keySet": "Saved (leave empty to keep)",
+      "keyFromEnv": "Read from environment (leave empty to keep)",
       "reviewerModel": "Reviewer model",
       "reviewerHint": "Empty = use the generation model (not recommended)",
       "reviewerBaseUrl": "Reviewer base URL",
       "sameAsBase": "Empty = same as above",
-      "reviewerTip": "Use a different vendor for review: one model acting as both player and judge inflates the score.",
+      "reviewerKey": "Reviewer key",
+      "reviewerKeyNeeded": "The reviewer lives on a different host: enter its own key. Your generation key is never sent there.",
+      "reviewerTip": "Use a different vendor for review: one model acting as both player and judge inflates the score. When you switch vendors, add that vendor's key.",
+      "brief": "Character brief",
+      "briefPlaceholder": "The reviewer must judge \"is this the character\", so it needs who she is, the facts and the red lines. Write them here; the persona draft itself stays hidden from the reviewer.",
+      "briefTip": "Runs without a brief too, but then the in-character rate has no criteria and the panel marks it as untrustworthy.",
       "save": "Save settings"
+    },
+    "stage": {
+      "scenarios": "Scenarios",
+      "samples": "Samples",
+      "lint": "Lint",
+      "split": "Batches",
+      "review": "Review",
+      "merge": "Report"
     },
     "run": {
       "title": "Run",
       "idle": "Idle",
       "start": "Run a round",
+      "round": "round {n}",
       "stop": "Stop",
       "openFolder": "Open work folder",
       "costHint": "About {n} samples this round, so real API cost. Do one small run first.",
@@ -67,6 +82,8 @@
       "humanPass": "Human-likeness",
       "ci": "95% interval",
       "personaPass": "In character",
+      "notJudged": "Not judged (no brief)",
+      "humanOnlyWarn": "No brief provided: this round only judged human-likeness. The in-character rate has no criteria — do not draw conclusions from it.",
       "flat": "Flat replies",
       "holdoutGap": "Holdout gap",
       "gate": "Gate",
@@ -83,6 +100,7 @@
     "history": {
       "title": "History",
       "empty": "No rounds yet.",
+      "samples": "{n} samples",
       "workdir": "Work folder: "
     }
   },
