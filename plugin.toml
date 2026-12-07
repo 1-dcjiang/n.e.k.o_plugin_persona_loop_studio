@@ -3,7 +3,7 @@ id = "persona_loop_studio"
 name = "人设调校台"
 type = "plugin"
 passive = true
-version = "0.1.1"
+version = "0.1.2"
 entry = "plugin.plugins.persona_loop_studio:PersonaLoopStudio"
 
 description = """
@@ -39,13 +39,13 @@ enabled = true
 
 [[plugin.ui.panel]]
 id = "main"
-title = "人设调校台"
+title = { "$i18n" = "panel.title", "default" = "人设调校台" }
 entry = "ui/panel.tsx"
 context = "studio"
 permissions = ["state:read", "action:call"]
 
 [[plugin.ui.guide]]
-title = "第一次调人设"
+title = { "$i18n" = "guide.title", "default" = "第一次调人设" }
 entry = "docs/quickstart.md"
 permissions = ["state:read"]
 
@@ -87,6 +87,9 @@ reason = { zh-CN = "运行随插件内置的 persona-loop 脚本（发场景、�
 
 [permissions.require."system.fs:write"]
 reason = { zh-CN = "在插件自己的运行目录里写入样本、审稿结果、评分报告与设置文件。", en = "Write samples, review verdicts, score reports and settings inside the plugin's own run directory." }
+
+[permissions.require."system.fs:read"]
+reason = { zh-CN = "读回自己写的设置、轮次记录、样本与报告（都在插件数据目录内），用于面板展示与续跑判断；不读插件目录以外的文件。", en = "Read back the settings, round records, samples and reports this plugin wrote (all inside its own data directory), to render the panel and decide whether a round can resume; nothing outside the plugin directory is read." }
 
 [permissions.require."system.env:read"]
 reason = { zh-CN = "读取环境变量里的 API Key（如你在面板里没填），用于调用你自己的模型接口。", en = "Read the API key from environment variables when you have not filled it in the panel, to call your own model endpoint." }

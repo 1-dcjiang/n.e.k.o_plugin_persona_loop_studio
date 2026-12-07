@@ -59,6 +59,15 @@ SYSTEM_TEMPLATE = """你是一个刀口很准的盲审评审。有人写了份�
 
 {brief}
 
+## 按批处理的方式（上游 reviewer 的流程，别省）
+
+1. 先把整批通读一遍，看这批在整体上像不像同一个人；再逐条判，不要边读边写。
+2. 第二遍专门找**跨条目的重复**：同一句开场、同一个口头禅、同一种句式在两三条里反复出现，
+   就算单看每条都不算错，也要在涉及的那几条上打 `repetition` 或 `stock-phrase`。
+3. 同一个 id 里如果是多轮对话，只给一个判词，按整段的表现判，不要挑最好或最差的那一句。
+4. 同一句话被问了好几遍（probe 变体）要互相比：答复几乎一样就是 `repetition`，
+   连开场白都相同就是 `stock-phrase`。这类问题只有横向比才看得出来，单条读是漏的。
+
 ## 你要输出的
 
 只输出 JSONL：一行一个 JSON 对象，不要代码块，不要前言后语，不要解释你在做什么。
@@ -98,6 +107,10 @@ class ReviewHTTPError(RuntimeError):
         self.status = status
 
 
+class ReviewCancelled(RuntimeError):
+    """用户点了停止。在两次请求之间退出，不再继续计费。"""
+
+
 # --------------------------------------------------------------------- 地址与 Key
 def _split(url: str):
     return urllib.parse.urlsplit((url or "").strip())
@@ -109,7 +122,11 @@ def _netloc(url: str) -> str:
 
 def _is_loopback(netloc: str) -> bool:
     host = netloc.split("@")[-1]
-    host = host.split(":")[0].strip("[]").lower()
+    if host.startswith("["):  # IPv6 字面量：[::1]:8080
+        host = host[1:host.index("]")] if "]" in host else host[1:]
+    else:
+        host = host.split(":")[0]
+    host = host.strip("[]").lower()
     if host in ("localhost", "127.0.0.1", "::1"):
         return True
     try:
@@ -212,7 +229,8 @@ def _post(base_url: str, key: str, payload: dict, timeout: int) -> dict:
 
 
 def chat(base_url: str, key: str, model: str, messages: list[dict], *, timeout: int = 180,
-         temperature: float = 0.2, max_tokens: int = 8000, retries: int = 2) -> str:
+         temperature: float = 0.2, max_tokens: int = 8000, retries: int = 2,
+         should_stop=None) -> str:
     payload = {
         "model": model,
         "messages": messages,
@@ -221,12 +239,17 @@ def chat(base_url: str, key: str, model: str, messages: list[dict], *, timeout: 
     }
     last: Exception | None = None
     for attempt in range(retries + 1):
+        # 用户点了停止就别再发请求：重试循环里的每一次都是一笔钱
+        if should_stop is not None and should_stop():
+            raise ReviewCancelled("已取消")
         try:
             body = _post(base_url, key, payload, timeout)
             try:
                 return body["choices"][0]["message"]["content"] or ""
             except (KeyError, IndexError, TypeError) as exc:
-                raise ReviewConfigError(f"审稿模型返回格式异常: {str(body)[:300]}") from exc
+                # 200 但内容不合规（空 choices、被内容过滤、返回了错误体）：
+                # 这是可重试的接口异常，不是配置错误——配置错误在这里重试也没用
+                raise ReviewHTTPError(502, f"审稿模型返回格式异常: {str(body)[:300]}") from exc
         except ReviewHTTPError as exc:
             # 401/403/400 这类重试无意义：Key 或模型名不对，重试还是不对；3xx 也不该重试
             if exc.status in _FATAL_STATUS or 300 <= exc.status < 400:
@@ -299,7 +322,7 @@ def build_messages(batch_md: str, batch_ids: list[str], rubric: str, brief: str,
 
 
 def review_batch(batch_md: str, batch_ids: list[str], rubric: str, cfg: dict,
-                 brief: str = "") -> tuple[list[dict], list[str]]:
+                 brief: str = "", should_stop=None) -> tuple[list[dict], list[str]]:
     target = resolve_reviewer(cfg)
     messages = build_messages(batch_md, batch_ids, rubric, brief, cfg)
     text = chat(
@@ -310,6 +333,7 @@ def review_batch(batch_md: str, batch_ids: list[str], rubric: str, cfg: dict,
         timeout=int(cfg.get("review_timeout", 300)),
         max_tokens=int(cfg.get("review_max_tokens", 8000)),
         retries=int(cfg.get("review_retries", 2)),
+        should_stop=should_stop,
     )
     return parse_verdicts(text, batch_ids)
 

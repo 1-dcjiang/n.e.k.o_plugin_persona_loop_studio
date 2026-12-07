@@ -32,6 +32,16 @@
 - **病根与处方**：26 个标签每个都对应「表现 / 该动人设哪一句 / 常见根因」，不是给个分数就完事。
 - **防刷分**：场景有 lock 文件，用过的不会再抽；改完人设换新场景复测。
 
+### 0.1.2 修掉的事
+
+1. **面板真的是中文了**：宿主的词条查法是扁平的 `bundle["panel.title"]`，不展开嵌套 JSON。之前 `i18n/*.json` 写的是嵌套对象，面板上显示的是一屏 `panel.xxx`——现在两份语言包都改成扁平键，缺键时也退回可读文案而不是键名。
+2. **最终验收不再必崩**：`merge_reviews.py` 没有 `--final` 参数（那是 `make_scenarios.py` 的），之前多传一个参数导致 argparse 退出码 2，钱花了、封存集用了、还永远拦住重跑。现在只按数据里的 split 判定，烟测也补上了 final 分支。
+3. **改过人设后不再卡在续跑**：续跑前比对这轮的人设哈希与模型，不一致就直接说清原因，并给「放弃旧轮重开」（旧目录改名 `rN_stale` 保留，不删）。
+4. **续跑不重复计费**：样本哈希没变就不重切批次（`split_batches --archive` 会把已有判词挪进 archive，以前每续跑一次审稿都要重花一遍钱）；`review_concurrency` 现在真的并发，而不是 `for … await` 串行；点「停止」会在下一次请求前退出重试循环。
+5. **persona 指标按轮次记模式**：每轮记 `review_mode`，历史里那一轮当时没 brief 就显示「未判定」，闸门也标「persona 项未判定」——事后补 brief 不会让旧成绩看起来是真的。
+6. **子进程不再继承 `PERSONA_CMD`**：宿主环境里设过它，上游会悄悄从「调接口」变成「执行命令」；现在显式传 `--backend openai` 并把它摘掉。
+7. **审稿接口 200 但内容异常**（空 choices、被过滤）算可重试的接口错误，不再当成配置错误让整轮失败。
+
 ### 0.1.1 修掉的三件事
 
 1. **审稿 Key 不再跨厂商回退**：`reviewer_base_url` 与 `base_url` 主机不同时，必须单独填审稿 Key，否则开跑前直接拒绝——不会把 A 家的 Key 当 Bearer 发给 B 家。
@@ -52,7 +62,8 @@ persona_loop_studio/
 ├── ui/panel.tsx          # 托管面板（@neko/plugin-ui）
 ├── i18n/{zh-CN,en}.json
 ├── docs/quickstart.md    # 面板里的「第一次调人设」指南
-├── tests/test_core.py    # 体检/处方/判词解析 的单元测试
+├── tests/test_core.py    # 体检/处方/判词解析/面板契约/i18n 的单元测试
+├── tests/test_orchestration.py  # 轮次规划、续跑守卫、子进程环境、设置落盘
 └── vendor/persona-loop/  # MIT 副本：scripts / agents / references / assets
 ```
 
@@ -64,10 +75,11 @@ persona_loop_studio/
 
 ## 权限
 
-`plugin.toml` 里声明了 4 项权限，只在你点按钮跑一轮时才会用到：
+`plugin.toml` 里声明了 5 项权限，只在你点按钮跑一轮时才会用到：
 
 - `system.process:spawn` —— 执行随包内置的 persona-loop 脚本（不下载、不执行外部代码）
 - `system.fs:write` —— 在插件自己的运行目录写样本、判词、报告和设置
+- `system.fs:read` —— 读回自己写的设置、轮次记录、样本与报告（不出插件数据目录）
 - `system.env:read` —— 面板里没填 Key 时从环境变量取
 - `system.network:connect` —— 只连你填的那个 Base URL
 
@@ -75,7 +87,7 @@ persona_loop_studio/
 
 ## 跑起来要花多少钱
 
-一轮 120 条样本 ≈ 120 次生成 + 3 个批次各一次审稿 + 1 次二次意见。按常见价格是几毛到几块人民币。第一次建议把 `round_size` 改成 40 先验证链路。
+一轮 120 条样本 ≈ 120 次生成 + 3 个批次各一次审稿 + 1 次二次意见。按常见价格是几毛到几块人民币。第一次建议先把 `round_size` 改成 40 验证链路——但注意 40 条必然过不了闸门（默认要 100 条），那只是连通性测试。
 
 ## 与上游的关系
 
@@ -95,8 +107,8 @@ persona_loop_studio/
 测试：
 
 ```bash
-python -m unittest discover -s tests -t .   # 25 个单测，不联网（含审稿 Key 隔离、URL 策略、prompt 契约）
-python -m tests.smoke_pipeline               # 整链路烟测，不联网，会打印 scores.json 关键字段
+python -m unittest discover -s tests -t .   # 48 个单测，不联网（Key 隔离、URL 策略、prompt 契约、面板契约、轮次规划/续跑守卫、子进程环境、i18n 扁平键）
+python -m tests.smoke_pipeline               # 整链路烟测，不联网，含最终验收分支
 ```
 
 发版走官方 CLI。仓库里的 `.github/workflows/verify.yml`、`release.yml` 是
@@ -106,7 +118,7 @@ python -m tests.smoke_pipeline               # 整链路烟测，不联网，会
 ```bash
 neko-plugin check . --release     # 发版前自检：清单、权限、仓库整洁度
 git push                          # 推 tag 之前先让 verify.yml 跑绿
-git tag v0.1.1 && git push origin v0.1.1   # release.yml 构建 .neko-plugin 并建 Release
+git tag v0.1.2 && git push origin v0.1.2   # release.yml 构建 .neko-plugin 并建 Release
 ```
 
 Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main`
@@ -114,11 +126,15 @@ Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-mar
 
 ## 已知限制
 
-- **Key 存明文**：写在插件数据目录的 `settings.json` 里（`<数据根>/plugins/persona_loop_studio/data/`），文件权限已收紧到 600（仅当前用户可读）。仍是明文，别把它拷进共享目录或云盘。
-- **手动改 `plugin.toml` 的默认值只对没被面板保存过的键生效**：面板点过「保存设置」之后，`settings.json` 会接管这些字段。
+- **Key 存明文**：写在插件数据目录的 `settings.json` 里（`<数据根>/plugins/persona_loop_studio/data/`）。POSIX 上文件以 0600 创建；Windows 上 `chmod` 基本无效，权限取决于目录 ACL，所以别把数据目录放进共享盘或云同步目录。
+- **谁看到了什么**：人设全文会发给你填的**出样本**厂商（它就是她的系统提示词）；brief 和她的回复会发给**审稿**厂商。插件不做别的上传，但你选的那两家会看到这些内容。
+- **手动改 `plugin.toml` 的默认值只对没被面板保存过的键生效**：第一次点「保存设置」会把当时全部默认值写进 `settings.json`，此后这些键由面板接管。
 - **审稿人不是人**：它的一致性靠二次意见估计，不保证绝对准确。分数绝对值意义有限，趋势和标签分布才是重点。
-- **没有 brief 时 persona 指标不可信**：面板会标成「未判定」，别拿它下结论。
+- **没有 brief 时 persona 指标不可信**：面板会标成「未判定」，历史里也按轮次标注当时有没有 brief。
 - **自定义场景（`--custom / --fresh`）没有面板入口**：要按角色补场景，得直接改上游脚本调用，或在 `scenarios.lock.json` 里加。
-- **最终验收**：`--final` 会用封存集，只能跑一次（插件会拦住第二次），跑完请新建人设版本再继续。
+- **最终验收没有面板按钮**：`run_round(final=true)` 只从入口调用；封存集只能跑一次，跑完请新建人设版本再继续。中途崩了可以直接再跑，会接着用同一份封存集。
+- **小样本量过不了闸门**：`merge_reviews` 默认要求至少 100 条已评样本（`--min-scored 100`），40～80 条只适合验证链路。
+- **只有面板和动作文案是中英双语**：静态体检、处方、日志和后端报错仍是中文；`docs/quickstart.md` 也只有中文版。
 - **仅中文场景库**：内置语料是 `zh.txt`；要英文场景得自己在 `assets/scenarios/en.txt` 里补。
-- **只连 https**：除本机地址外不接受 http，也不跟随重定向（避免 Key 跟着跳转泄漏）。
+- **只连 https**：除本机地址外不接受 http。审稿请求不跟随重定向；出样本走上游 `urllib`，仍会跟随重定向，所以出样本地址请只填你自己信任的服务。
+- **`useLocalState` 只取首渲染值**：状态晚到时面板会补一次填人设框；但 Key 输入框不会回显已存的值（这是有意为之）。

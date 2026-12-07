@@ -42,6 +42,32 @@ persona ──▶ static lint (free, instant)
 - **No score farming**: scenario pools are locked; used scenarios never repeat, so a re-test uses
   fresh material.
 
+### What 0.1.2 fixes
+
+1. **The panel is actually translated now.** The host resolves keys flat — `bundle["panel.title"]` —
+   and does not flatten nested JSON. The bundles used to be nested, so the panel rendered a wall of
+   `panel.xxx`. Both locales are flat now, and a missing key falls back to readable text, never to
+   the key itself.
+2. **The final check no longer always fails.** `merge_reviews.py` has no `--final` flag (that belongs
+   to `make_scenarios.py`); passing it made argparse exit 2 — money spent, sealed set burned, and the
+   round blocked from ever re-running. Now the split in the data decides, and the smoke test covers
+   the final branch.
+3. **Resuming after a persona edit no longer dead-ends.** The plugin compares the round's persona
+   hash and model before resuming, explains the mismatch, and offers *Discard and restart* (the old
+   folder is renamed `rN_stale`, not deleted).
+4. **Resuming no longer pays twice.** If the samples hash is unchanged the batches are reused
+   (`split_batches --archive` used to move existing verdicts aside, so every resume re-reviewed and
+   re-charged); `review_concurrency` now actually runs in parallel instead of `for … await`; *Stop*
+   aborts the retry loop before the next request.
+5. **The in-character metric remembers its mode.** Each round records `review_mode`; history shows
+   *not judged* for rounds that ran without a brief, and the gate says so too — adding a brief later
+   does not make an old score look real.
+6. **Child processes no longer inherit `PERSONA_CMD`.** With it set in the host environment, upstream
+   silently switches from "call the API" to "run this command"; the plugin now passes
+   `--backend openai` explicitly and drops the variable.
+7. **A 200 with unusable content** (empty `choices`, filtered output) is treated as a retryable
+   transport error instead of a config error that kills the round.
+
 ### What 0.1.1 fixes
 
 1. **No cross-vendor key fallback.** When the reviewer host differs from the sampling host, a
@@ -82,10 +108,11 @@ OpenAI-compatible endpoint and a key.
 
 ## Permissions
 
-`plugin.toml` declares four permissions, used only while a round you started is running:
+`plugin.toml` declares five permissions, used only while a round you started is running:
 
 - `system.process:spawn` — run the bundled persona-loop scripts (nothing is downloaded or fetched)
 - `system.fs:write` — write samples, verdicts, reports and settings inside the plugin's own run directory
+- `system.fs:read` — read back the settings, round records, samples and reports it wrote (never outside its data directory)
 - `system.env:read` — read the API key from the environment when the panel field is empty
 - `system.network:connect` — contact only the Base URL you configure
 
@@ -94,7 +121,8 @@ They are required: the host grants capabilities strictly from this list.
 ## Cost
 
 A 120-sample round ≈ 120 generations + one review per batch + one second opinion. Usually cents to
-a couple of dollars. Start with `round_size = 40` to validate the wiring.
+a couple of dollars. Start with `round_size = 40` to validate the wiring — but 40 samples can never
+pass the gate (100 scored samples by default), it only proves connectivity.
 
 ## Relationship to upstream
 
@@ -118,8 +146,8 @@ Local install (either):
 Tests:
 
 ```bash
-python -m unittest discover -s tests -t .   # 25 unit tests, offline (key isolation, URL policy, prompt contract)
-python -m tests.smoke_pipeline               # full pipeline smoke test, offline
+python -m unittest discover -s tests -t .   # 48 unit tests, offline (key isolation, URL policy, prompt contract, panel contract, round planning, child env, flat i18n)
+python -m tests.smoke_pipeline               # full pipeline smoke test, offline, includes the final-check branch
 ```
 
 Publishing uses the official CLI. `.github/workflows/verify.yml` and `release.yml` are the standard
@@ -129,7 +157,7 @@ templates produced by `neko-plugin setup-repo --git --github-actions` (they carr
 ```bash
 neko-plugin check . --release              # manifest, permissions, clean working tree
 git push                                   # let verify.yml go green before tagging
-git tag v0.1.1 && git push origin v0.1.1   # release.yml builds the .neko-plugin and creates the Release
+git tag v0.1.2 && git push origin v0.1.2   # release.yml builds the .neko-plugin and creates the Release
 ```
 
 The Release is built by the reusable workflow
@@ -139,18 +167,27 @@ attestation; the Market submission itself happens at <https://market.project-nek
 ## Known limitations
 
 - **Keys are stored in plain text** in the plugin data directory
-  (`<data root>/plugins/persona_loop_studio/data/settings.json`), with file mode 600 (owner only).
-  Still plain text: do not copy it into shared folders or cloud drives.
-- **Editing defaults in `plugin.toml` only affects keys the panel has not saved yet** — once you
-  hit "Save settings", `settings.json` owns those fields.
+  (`<data root>/plugins/persona_loop_studio/data/settings.json`). On POSIX the file is created with
+  mode 0600; on Windows `chmod` is largely a no-op and protection comes from the directory ACL — keep
+  the data directory out of shared or cloud-synced folders.
+- **Who sees what**: the full persona goes to the *generation* vendor you configure (it is her system
+  prompt); the brief and her replies go to the *reviewer* vendor. Nothing else is uploaded.
+- **Editing defaults in `plugin.toml` only affects keys the panel has not saved yet** — the first
+  "Save settings" writes every current default into `settings.json`, and the panel owns them after that.
 - **The reviewer is not a human.** Agreement is estimated with a second opinion; absolute scores
   are weak, trends and tag distribution are the signal.
 - **Without a brief the in-character rate is meaningless**: the panel marks it "not judged".
 - **Custom scenarios (`--custom / --fresh`) have no panel entry point**: you have to call the
   upstream script yourself, or add them to `scenarios.lock.json`.
-- **Final check** (`--final`) uses the sealed set and can only be run once (the plugin blocks a
-  second attempt). Start a new persona version afterwards.
-- **Chinese scenario bank only.** `assets/scenarios/en.txt` exists but the UI copy and the quickstart
-  are Chinese-first.
-- **https only**: plain http is accepted for loopback addresses only, and redirects are not followed
-  (so the Authorization header cannot leak through a 30x).
+- **Final check** has no panel button: `run_round(final=true)` is entry-only, uses the sealed set and
+  is allowed once (an unfinished attempt can be resumed). Start a new persona version afterwards.
+- **Small rounds cannot pass the gate**: `merge_reviews` requires 100 scored samples by default
+  (`--min-scored 100`); 40–80 samples only validate the wiring.
+- **Only the panel and action labels are bilingual** (zh-CN / en). Lint copy, prescriptions, logs and
+  backend errors are Chinese; `docs/quickstart.md` is Chinese only.
+- **Chinese scenario bank only.** `assets/scenarios/en.txt` exists but is thin.
+- **https only**: plain http is accepted for loopback addresses only. Review requests never follow
+  redirects; sampling still goes through upstream `urllib`, which does follow them — point it only at
+  an endpoint you trust.
+- **`useLocalState` reads its initial value once**: the panel seeds the persona editor when state
+  arrives late, but never echoes a stored key back into the input (by design).

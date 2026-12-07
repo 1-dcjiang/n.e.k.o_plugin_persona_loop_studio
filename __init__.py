@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -40,6 +42,7 @@ from plugin.sdk.plugin import (
 from .core.hints import rank_tags
 from .core.lint import lint_persona
 from .core.reviewer import (
+    ReviewCancelled,
     ReviewConfigError,
     check_endpoint,
     patterns_md,
@@ -119,15 +122,21 @@ class PersonaLoopStudio(NekoPluginBase):
     def _write_json(self, path: Path, data, *, private: bool = False) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
         if private:
-            # settings.json 里有明文 Key：只给当前用户读写
+            # settings.json 里有明文 Key。chmod 在 Windows 上基本不起作用，所以文件
+            # 在创建时就带上 0600（POSIX 上这是真正的权限；Windows 上退化为「只有本用户
+            # 的可写目录 + NTFS 继承的 ACL」，README 里按平台写清楚，不再宣称「仅本用户」）。
+            fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
             with contextlib.suppress(OSError):
                 os.chmod(tmp, 0o600)
+        else:
+            tmp.write_bytes(payload)
         tmp.replace(path)
-        if private:
-            with contextlib.suppress(OSError):
-                os.chmod(path, 0o600)
 
     def _settings(self) -> dict:
         s = dict(DEFAULT_SETTINGS)
@@ -194,14 +203,19 @@ class PersonaLoopStudio(NekoPluginBase):
             sc = self._read_json(d / "scores.json", {}) or {}
             if not sc:
                 continue
+            # 这一轮当时判没判 persona，要跟着轮次走：事后补 brief 不会让旧成绩变可信
             history.append({
                 "round": d.name,
                 "human_pass": sc.get("human_pass"),
                 "persona_pass": sc.get("persona_pass"),
                 "samples": sc.get("scored"),
+                "review_mode": self._round_meta(d).get("review_mode") or sc.get("review_mode") or "",
             })
         if latest:
             scores = self._read_json(latest / "scores.json", {}) or {}
+            if scores:
+                scores = {**scores,
+                          "review_mode": self._round_meta(latest).get("review_mode") or scores.get("review_mode") or ""}
             tags = scores.get("by_tag") or scores.get("tags") or {}
             if isinstance(tags, list):
                 tags = {row.get("tag"): row.get("n", 0) for row in tags if isinstance(row, dict)}
@@ -209,6 +223,17 @@ class PersonaLoopStudio(NekoPluginBase):
 
         s = self._settings()
         from_env = not (s.get("api_key") or "").strip() and bool(self._api_key())
+        # 续跑会不会混用两种人设/模型：面板据此提示并提供「放弃旧轮重开」
+        resume = {"blocked": False, "reason": ""}
+        rounds_all = self._round_dirs()
+        if rounds_all:
+            last_n, last_d = rounds_all[-1]
+            unfinished = not (last_d / "scores.json").exists()
+            has_work = (last_d / "samples.jsonl").exists() or (last_d / "scenarios.jsonl").exists()
+            if unfinished and has_work:
+                reason = self._resume_block(last_d, s)
+                if reason:
+                    resume = {"blocked": True, "reason": reason}
         return {
             "persona": {
                 "chars": lint["chars"],
@@ -242,6 +267,7 @@ class PersonaLoopStudio(NekoPluginBase):
             "scores": scores,
             "hints": hints,
             "history": history,
+            "resume": resume,
             "workdir": str(self._project),
             "final_done": any(self._project.glob("r*_final")),
             "vendor_missing": not (SCRIPTS / "merge_reviews.py").exists(),
@@ -279,13 +305,9 @@ class PersonaLoopStudio(NekoPluginBase):
         with contextlib.suppress(Exception):
             await asyncio.wait_for(proc.wait(), timeout=5)
 
-    async def _script(self, name: str, args: list[str], stage: str, done: int, cwd: Path) -> int:
-        self._run.update(stage=stage, progress=max(self._run["progress"], done - 10))
-        self._push()
-        self._append_log(f"[{time.strftime('%H:%M:%S')}] $ {name} {' '.join(args)}")
-
+    def _child_env(self, st: dict) -> dict:
+        """子进程的环境：只带必要的，顺手摘掉会改变上游行为的变量。"""
         env = os.environ.copy()
-        st = self._settings()
         # 只传出样本这一家的 Key；不再额外写 OPENAI_API_KEY（上游不需要，写了等于多一处泄漏点）
         env.update({
             "PERSONA_API_KEY": self._api_key(),
@@ -294,6 +316,19 @@ class PersonaLoopStudio(NekoPluginBase):
             "PYTHONUNBUFFERED": "1",
             "PYTHONIOENCODING": "utf-8",
         })
+        # 宿主环境里如果设过 PERSONA_CMD（上游 CLI 的用法），gen_samples 会悄悄切到
+        # 「执行这条命令」的 backend。我们永远走 OpenAI 兼容接口，所以把它摘掉。
+        for name in ("PERSONA_CMD", "OPENAI_API_KEY"):
+            env.pop(name, None)
+        return env
+
+    async def _script(self, name: str, args: list[str], stage: str, done: int, cwd: Path) -> int:
+        self._run.update(stage=stage, progress=max(self._run["progress"], done - 10))
+        self._push()
+        self._append_log(f"[{time.strftime('%H:%M:%S')}] $ {name} {' '.join(args)}")
+
+        st = self._settings()
+        env = self._child_env(st)
 
         proc = await asyncio.create_subprocess_exec(
             self._python(), str(SCRIPTS / name), *args,
@@ -345,39 +380,116 @@ class PersonaLoopStudio(NekoPluginBase):
         # 跨厂商又没有审稿 Key 时，这里会直接拒绝——而不是把 A 家的 Key 发给 B 家
         resolve_reviewer({**st, "api_key": self._api_key()})
 
-    def _plan_round(self, work: Path, final: bool) -> tuple[int, Path, bool]:
-        """返回 (轮次号, 目录, 是否续跑)。上一轮没出成绩且已有产物时接着跑，不新开轮次。"""
+    def _plan_round(self, work: Path, final: bool, fresh: bool = False) -> tuple[int, Path, bool]:
+        """返回 (轮次号, 目录, 是否续跑)。
+
+        * `fresh`：把上一轮没出成绩的目录归档成 `rN_stale`，从新轮次重开（不删文件）。
+        * `final`：封存集只能用一次；只有「跑了一半没出 scores.json」才允许接着跑。
+        """
+        if fresh:
+            rounds = self._round_dirs()
+            if rounds:
+                last_n, last_d = rounds[-1]
+                if not (last_d / "scores.json").exists():
+                    target = work / f"r{last_n}_stale"
+                    k = 2
+                    while target.exists():
+                        target = work / f"r{last_n}_stale{k}"
+                        k += 1
+                    last_d.rename(target)
+                    self._append_log(f"已把上一轮归档为 {target.name}，从新轮次开始")
+
         if final:
-            existing = sorted(work.glob("r*_final"))
-            if existing:
-                raise RuntimeError("已经跑过最终验收（封存集只能用一次）。要重新开一份人设再来。")
+            done = [d for d in sorted(work.glob("r*_final")) if (d / "scores.json").exists()]
+            if done:
+                raise RuntimeError("已经跑过最终验收（封存集只能用一次）。要重新验收请先换一份人设。")
+            half = sorted(work.glob("r*_final"))
+            if half:
+                number = half[-1].name[1:].split("_")[0]
+                return int(number) if number.isdigit() else 1, half[-1], True
+
         rounds = self._round_dirs()
-        n = (rounds[-1][0] + 1) if rounds else 1
         if not final and rounds:
             last_n, last_d = rounds[-1]
             incomplete = not (last_d / "scores.json").exists()
             has_work = (last_d / "scenarios.jsonl").exists() or (last_d / "samples.jsonl").exists()
             if incomplete and has_work:
                 return last_n, last_d, True
+        # 编号要跳过已归档/已验收的目录，避免 r1_stale 之后又生出一个 r1
+        used = []
+        for d in work.iterdir():
+            m = re.match(r"^r(\d+)(?:_|$)", d.name)
+            if d.is_dir() and m:
+                used.append(int(m.group(1)))
+        n = (max(used) + 1) if used else 1
         name = f"r{n}" if not final else f"r{n}_final"
         return n, work / name, False
 
+    # ------------------------------------------------------------ 续跑与轮次元数据
+    @staticmethod
+    def _sha(text: str) -> str:
+        return hashlib.sha256((text or "").encode("utf-8")).hexdigest()[:16]
+
+    @staticmethod
+    def _sha_file(path: Path) -> str:
+        if not path.exists():
+            return ""
+        h = hashlib.sha256()
+        with path.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()[:16]
+
+    def _round_meta(self, rdir: Path) -> dict:
+        return self._read_json(rdir / "run_meta.json", {}) or {}
+
+    def _resume_block(self, rdir: Path | None, st: dict) -> str:
+        """续跑前确认还是同一个人设/模型。返回空串表示可以续。"""
+        if rdir is None:
+            return ""
+        meta = self._round_meta(rdir)
+        if not meta:
+            return ""
+        if meta.get("persona_sha") and meta["persona_sha"] != self._sha(self._persona()):
+            return ("上一轮用的是旧人设：续跑会把两个人设的样本混在一起。"
+                    "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
+        if meta.get("model") and meta["model"] != (st.get("model") or ""):
+            return ("上一轮用的出样本模型和现在不一样：续跑会混用两个模型。"
+                    "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
+        return ""
+
     # ------------------------------------------------------------------ 流水线
-    async def _run_round(self, final: bool = False) -> None:
+    async def _run_round(self, final: bool = False, fresh: bool = False) -> None:
         self._cancel = False
         st = self._settings()
         work = self._project
         try:
             self._preflight(st)
 
-            n, rdir, resume = self._plan_round(work, final)
+            n, rdir, resume = self._plan_round(work, final, fresh)
             rdir.mkdir(parents=True, exist_ok=True)
             reviews = rdir / "reviews"
             reviews.mkdir(exist_ok=True)
             self._run.update(status="running", round=n, error="", progress=3)
             if resume:
+                block = self._resume_block(rdir, st)
+                if block:
+                    raise RuntimeError(block)
                 self._append_log(f"接着跑第 {n} 轮（上一轮没出成绩，已出的样本会复用）")
                 self._push()
+            # 这一轮是用什么人设/模型/模式跑的：续跑校验和面板回看都靠它
+            meta = self._round_meta(rdir)
+            meta.update({
+                "round": n,
+                "final": bool(final),
+                "persona_sha": self._sha(self._persona()),
+                "model": st.get("model") or "",
+                "reviewer_model": (st.get("reviewer_model") or "").strip() or (st.get("model") or ""),
+                "review_mode": "briefed" if self._brief().strip() else "human-only",
+                "brief_chars": len(self._brief()),
+                "started_at": meta.get("started_at") or int(time.time()),
+            })
+            self._write_json(rdir / "run_meta.json", meta)
 
             # 1) 发场景（已有场景就复用：重跑会从场景池里再抽，白耗留出集）
             if (rdir / "scenarios.jsonl").exists():
@@ -405,6 +517,8 @@ class PersonaLoopStudio(NekoPluginBase):
 
             # 2) 出样本：部分失败时脚本自己支持续跑（已写进同一文件），重试再不行就保留现场
             gen_args = [
+                # 显式指定后端：宿主环境里若有 PERSONA_CMD，上游会悄悄切成「执行命令」
+                "--backend", "openai",
                 "--persona", str(work / "persona.md"),
                 "--scenarios", str(rdir / "scenarios.jsonl"),
                 "--out", str(rdir / "samples.jsonl"),
@@ -438,30 +552,45 @@ class PersonaLoopStudio(NekoPluginBase):
                 str(rdir / "samples.jsonl"), "--out", str(rdir / "lint.json"),
             ], "lint", 60, work)
 
-            # 4) 切批次
-            code = await self._script("split_batches.py", [
-                str(rdir / "samples.jsonl"), "--dir", str(reviews),
-                "--size", str(int(st["batch_size"])), "--audit", str(int(st["audit_size"])),
-                "--archive",
-            ], "split", 66, work)
-            if code != 0:
-                raise RuntimeError("切批次失败，见日志")
+            # 4) 切批次（样本没变就别重切：split --archive 会把已有判词挪进 archive-N，等于白花钱）
+            samples_sha = self._sha_file(rdir / "samples.jsonl")
+            manifest = self._read_json(reviews / "batches.json", {}) or {}
+            if manifest.get("batches") and meta.get("samples_sha") == samples_sha:
+                self._append_log("样本没变，沿用上一轮的批次和已出的判词（不重复计费）")
+                self._run["progress"] = 66
+                self._push()
+            else:
+                args = [
+                    str(rdir / "samples.jsonl"), "--dir", str(reviews),
+                    "--size", str(int(st["batch_size"])), "--audit", str(int(st["audit_size"])),
+                ]
+                if (reviews / "batches.json").exists():
+                    args.append("--archive")
+                code = await self._script("split_batches.py", args, "split", 66, work)
+                if code != 0:
+                    raise RuntimeError("切批次失败，见日志")
+                meta["samples_sha"] = samples_sha
 
             # 5) 盲审
             await self._review(reviews)
 
-            # 6) 合并
+            # 6) 合并（merge_reviews 没有 --final：是否最终验收由数据里的 split 决定）
             prev = self._prev_round(rdir)
             merge_args = [str(rdir)]
             if prev:
                 merge_args += ["--prev", str(prev / "scores.json")]
-            if final:
-                merge_args += ["--final"]
             code = await self._script("merge_reviews.py", merge_args, "merge", 96, work)
             if code != 0:
                 raise RuntimeError("合并报告失败（退出码非 0），本轮判词还在 reviews/ 里，见日志")
             if not (rdir / "scores.json").exists():
                 raise RuntimeError("合并跑完了但没有 scores.json，看日志里的 problem 行")
+
+            meta.update({
+                "finished_at": int(time.time()),
+                "review_mode": meta.get("review_mode")
+                or ("briefed" if self._brief().strip() else "human-only"),
+            })
+            self._write_json(rdir / "run_meta.json", meta)
 
             self._run.update(status="done", stage="merge", progress=100, error="")
         except asyncio.CancelledError:
@@ -517,31 +646,32 @@ class PersonaLoopStudio(NekoPluginBase):
             if not md_path.exists():
                 raise RuntimeError(f"缺少 {md_path.name}，批次文件不完整")
             md = md_path.read_text(encoding="utf-8")
-            async with sem:
-                for attempt in range(retries + 1):
-                    if self._cancel:
-                        raise asyncio.CancelledError()
-                    try:
-                        verdicts, problems = await asyncio.to_thread(
-                            review_batch, md, ids, rubric, st, brief
-                        )
-                    except ReviewConfigError:
-                        raise  # 配置问题重试没用
-                    except Exception as exc:  # noqa: BLE001
-                        if attempt >= retries:
-                            raise RuntimeError(f"{name} 审稿失败（重试 {retries} 次）: {exc}") from exc
-                        self._append_log(f"{name} 第 {attempt + 1} 次审稿失败：{exc}；稍后重试")
-                        await asyncio.sleep(min(2 ** attempt, 8))
-                        continue
-                    got = {v["id"] for v in verdicts}
-                    missing = [i for i in ids if i not in got]
-                    if missing and attempt < retries:
-                        self._append_log(f"{name} 漏判 {len(missing)} 条，重试这一批")
-                        await asyncio.sleep(1)
-                        continue
-                    if missing:
-                        raise RuntimeError(f"{name} 漏判 {len(missing)} 条（重试已用尽）")
-                    break
+            for attempt in range(retries + 1):
+                if self._cancel:
+                    raise asyncio.CancelledError()
+                try:
+                    verdicts, problems = await asyncio.to_thread(
+                        review_batch, md, ids, rubric, st, brief, lambda: self._cancel
+                    )
+                except ReviewCancelled as exc:
+                    raise asyncio.CancelledError() from exc
+                except ReviewConfigError:
+                    raise  # 配置问题重试没用
+                except Exception as exc:  # noqa: BLE001
+                    if attempt >= retries:
+                        raise RuntimeError(f"{name} 审稿失败（重试 {retries} 次）: {exc}") from exc
+                    self._append_log(f"{name} 第 {attempt + 1} 次审稿失败：{exc}；稍后重试")
+                    await asyncio.sleep(min(2 ** attempt, 8))
+                    continue
+                got = {v["id"] for v in verdicts}
+                missing = [i for i in ids if i not in got]
+                if missing and attempt < retries:
+                    self._append_log(f"{name} 漏判 {len(missing)} 条，重试这一批")
+                    await asyncio.sleep(1)
+                    continue
+                if missing:
+                    raise RuntimeError(f"{name} 漏判 {len(missing)} 条（重试已用尽）")
+                break
             lines = "\n".join(json.dumps(v, ensure_ascii=False) for v in verdicts)
             target.write_text(lines + ("\n" if lines else ""), encoding="utf-8")
             (reviews / f"{name}.patterns.md").write_text(patterns_md(name, verdicts), encoding="utf-8")
@@ -552,13 +682,20 @@ class PersonaLoopStudio(NekoPluginBase):
             self._run["stage"] = "review"
             self._push()
 
-        # 先正批，再 audit（第二次意见用来算审稿人自己的一致率）
-        for name, ids in batches.items():
-            await judge(name, ids)
-            self._append_log(f"审完 {name}（{len(ids)} 条）")
-        for name, ids in audits.items():
-            await judge(name, ids)
-            self._append_log(f"复审 {name}（{len(ids)} 条）")
+        async def guarded(name: str, ids: list[str], label: str) -> None:
+            # 信号量真的要包住整批判词：以前是 for + await 串行，调并发数一点用都没有
+            async with sem:
+                await judge(name, ids)
+            self._append_log(f"{label} {name}（{len(ids)} 条）")
+
+        tasks = [asyncio.create_task(guarded(n, i, "审完")) for n, i in batches.items()]
+        tasks += [asyncio.create_task(guarded(n, i, "复审")) for n, i in audits.items()]
+        try:
+            await asyncio.gather(*tasks)
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            raise
 
     # ------------------------------------------------------------------ 生命周期
     @lifecycle(id="shutdown")
@@ -688,24 +825,31 @@ class PersonaLoopStudio(NekoPluginBase):
             "type": "object",
             "properties": {
                 "final": {"type": "boolean", "description": "最终验收：用封存集，只跑一次"},
+                "fresh": {"type": "boolean", "description": "放弃上一轮没跑完的产物（归档不删），从新轮次开始"},
             },
         },
         llm_result_fields=["status"],
     )
-    async def run_round(self, final: bool = False, **_):
+    async def run_round(self, final: bool = False, fresh: bool = False, **_):
         if self._task and not self._task.done():
             return Err(SdkError("已经有一轮在跑了"))
         # 先在花钱之前把配置问题拦下来
         try:
-            self._preflight(self._settings())
-            self._plan_round(self._project, bool(final))
+            st = self._settings()
+            self._preflight(st)
+            _n, _rdir, will_resume = self._plan_round(self._project, bool(final), False)
+            if will_resume and not fresh:
+                # 人设/模型变了还续跑，会把两种样本混在一起；先停在这里让用户决定
+                reason = self._resume_block(_rdir, st)
+                if reason:
+                    raise RuntimeError(reason)
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(str(exc)))
         self._log.clear()
         self._run.update(status="running", stage="", progress=1, error="")
         self._push()
-        self._task = asyncio.create_task(self._run_round(bool(final)))
-        return Ok({"status": "started", "final": bool(final)})
+        self._task = asyncio.create_task(self._run_round(bool(final), bool(fresh)))
+        return Ok({"status": "started", "final": bool(final), "fresh": bool(fresh)})
 
     @ui.action(label=tr("actions.cancel.label", default="停止"), tone="danger",
                group="run", order=20, confirm=tr("actions.cancel.confirm", default="停止当前这一轮？已经出的样本会保留。"),

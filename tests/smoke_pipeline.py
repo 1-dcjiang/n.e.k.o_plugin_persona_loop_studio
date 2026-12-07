@@ -84,7 +84,43 @@ def main() -> int:
     for key in ("mode", "samples", "judged", "scored", "human_pass", "persona_pass", "gate", "gate_failures"):
         if key in scores:
             print(f"{key}: {scores[key]}")
+
+    # 最终验收分支：v0.1.1 给 merge_reviews 多传了 --final，这一支从来没跑过，
+    # 所以「最终验收必崩」一直没被发现。这里把它跑一遍。
+    final_dir = work / "r2_final"
+    if run("make_scenarios.py", "--lang", "zh", "--round", "2", "--final",
+           "--lock", str(work / "scenarios.lock.json"),
+           "--out", str(final_dir / "scenarios.jsonl")).returncode != 0:
+        print("!! 最终验收的发场景失败")
+        return 1
+    final_rows = [json.loads(line) for line in
+                  (final_dir / "scenarios.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    with (final_dir / "samples.jsonl").open("w", encoding="utf-8") as fh:
+        for i, row in enumerate(final_rows):
+            fh.write(json.dumps({
+                "id": row["id"], "turns": row["turns"],
+                "replies": [REPLIES[i % len(REPLIES)]],
+                "split": row.get("split"), "cat": row.get("cat"), "group": row.get("group"),
+            }, ensure_ascii=False) + "\n")
+    final_reviews = final_dir / "reviews"
+    if run("split_batches.py", str(final_dir / "samples.jsonl"), "--dir", str(final_reviews),
+           "--size", "10", "--audit", "0").returncode != 0:
+        return 1
+    fm = json.loads((final_reviews / "batches.json").read_text(encoding="utf-8"))
+    for name, ids in {**fm.get("batches", {}), **fm.get("audits", {})}.items():
+        lines = [json.dumps({"id": i, "human": "pass", "persona": "pass", "tags": [], "note": ""},
+                            ensure_ascii=False) for i in ids]
+        (final_reviews / f"{name}.verdicts.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if run("merge_reviews.py", str(final_dir), "--min-scored", "0", "--min-holdout", "0").returncode != 0:
+        print("!! 最终验收的合并失败（--final 又传回 merge_reviews 了？）")
+        return 1
+    if not (final_dir / "scores.json").exists():
+        print("!! 最终验收没有生成 scores.json")
+        return 1
+    print(f"final: {(final_dir / 'scores.json').exists()}（{len(final_rows)} 条）")
+
     print(f"\n报告：{work / 'report.md'}")
+    print(f"最终验收：{final_dir / 'scores.json'}")
     return 0
 
 

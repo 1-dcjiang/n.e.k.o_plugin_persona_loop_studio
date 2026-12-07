@@ -23,6 +23,7 @@ import {
   Step,
   EmptyState,
   useToast,
+  useEffect,
 } from "@neko/plugin-ui"
 import type { PluginSurfaceProps } from "@neko/plugin-ui"
 
@@ -84,7 +85,8 @@ type StudioState = {
   run?: RunState
   scores?: Record<string, any>
   hints?: Hint[]
-  history?: Array<{ round?: string; human_pass?: number; persona_pass?: number; samples?: number }>
+  history?: Array<{ round?: string; human_pass?: number; persona_pass?: number; samples?: number; review_mode?: string }>
+  resume?: { blocked?: boolean; reason?: string }
   workdir?: string
   final_done?: boolean
   vendor_missing?: boolean
@@ -104,6 +106,11 @@ const pct = (value?: number) =>
 
 export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioState>) {
   const { t, state } = props
+  // 宿主的 t() 缺键时会原样返回 key；这里显式兜底，避免界面上出现 panel.xxx
+  const tr = (key: string, fallback: string) => {
+    const value = t(key)
+    return !value || value === key ? fallback : value
+  }
   const toast = useToast()
   const safe: StudioState = state || {}
   const persona = safe.persona || {}
@@ -127,6 +134,11 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
 
   const busy = run.status === "running"
 
+  // useLocalState 只吃首次渲染的值：状态晚到时编辑框会是空的，这里补一次
+  useEffect(() => {
+    if (!draft && persona.text) setDraft(persona.text)
+  }, [persona.text])
+
   const call = async (id: string, payload?: Record<string, unknown>) => {
     try {
       await props.api.call(id, payload || {})
@@ -138,7 +150,9 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
     }
   }
 
-  const stageLabel = (stage?: string) => (stage ? t(`panel.stage.${stage}`) || stage : "")
+  const stageLabel = (stage?: string) => (stage ? tr(`panel.stage.${stage}`, stage) : "")
+  const splitLabel = (split: string) => tr(`panel.split.${split}`, split)
+  const statusLabel = (status?: string) => (status ? tr(`panel.state.${status}`, status) : "")
   const currentStep = !persona.chars ? 1 : !settings.model ? 2 : busy ? 4 : scores.human_pass === undefined ? 3 : 6
 
   const humanPass = typeof scores.human_pass === "number" ? scores.human_pass : undefined
@@ -156,6 +170,9 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
   const crossVendor = Boolean(reviewerHost && samplingHost && reviewerHost !== samplingHost)
   const reviewerKeyMissing = crossVendor && !settings.reviewer_key_set && !reviewerKey.trim()
   const humanOnly = settings.review_mode === "human-only"
+  // 成绩要按「跑这一轮时」的模式来看：事后补了 brief 不会让旧成绩变可信
+  const roundHumanOnly = scores.review_mode === "human-only"
+  const resumeBlocked = safe.resume?.blocked === true
 
   return (
     <Page
@@ -165,7 +182,7 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
       <Toolbar>
         <ToolbarGroup>
           <Text>
-            {t("panel.status")}: <strong>{run.status || "idle"}</strong>
+            {t("panel.status")}: <strong>{statusLabel(run.status || "idle")}</strong>
             {run.stage ? ` · ${stageLabel(run.stage)}` : ""}
             {run.round ? ` · ${t("panel.run.round", { n: run.round })}` : ""}
           </Text>
@@ -324,6 +341,7 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
               />
             </Field>
             <Tip>{t("panel.model.briefTip")}</Tip>
+            <Tip>{t("panel.model.clearHint")}</Tip>
 
             <Button
               tone="primary"
@@ -342,6 +360,7 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
             >
               {t("panel.model.save")}
             </Button>
+            <Text>{t("panel.model.privacy")}</Text>
           </Stack>
         </Card>
       </Grid>
@@ -365,8 +384,12 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
               <Button tone="neutral" onClick={() => call("open_folder")}>
                 {t("panel.run.openFolder")}
               </Button>
+              <Button tone="neutral" disabled={busy} onClick={() => call("run_round", { fresh: true })}>
+                {t("panel.run.discard")}
+              </Button>
             </ToolbarGroup>
           </Toolbar>
+          {resumeBlocked ? <Warning>{safe.resume?.reason || t("panel.run.discardTip")}</Warning> : null}
           <Text>{t("panel.run.costHint", { n: settings.round_size ?? 120 })}</Text>
 
           {logTail.length > 0 ? (
@@ -379,7 +402,11 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
 
       <Grid cols={2}>
         <Card title={t("panel.score.title")}>
-          {humanOnly ? <Warning>{t("panel.score.humanOnlyWarn")}</Warning> : null}
+          {roundHumanOnly ? (
+            <Warning>{t("panel.score.roundHumanOnly")}</Warning>
+          ) : humanOnly ? (
+            <Warning>{t("panel.score.humanOnlyWarn")}</Warning>
+          ) : null}
           {humanPass === undefined ? (
             <EmptyState title={t("panel.score.empty")} description={t("panel.score.emptyBody")} />
           ) : (
@@ -390,22 +417,24 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
                   { label: t("panel.score.ci"), value: ci ? `${pct(ci[0])} ~ ${pct(ci[1])}` : "-" },
                   {
                     label: t("panel.score.personaPass"),
-                    value: humanOnly ? t("panel.score.notJudged") : pct(personaPass),
+                    value: humanOnly || roundHumanOnly ? t("panel.score.notJudged") : pct(personaPass),
                   },
                   { label: t("panel.score.flat"), value: pct(scores.flat) },
                   { label: t("panel.score.holdoutGap"), value: pct(scores.holdout_gap) },
                   {
                     label: t("panel.score.gate"),
-                    value: gateFails.length
-                      ? `${t("panel.score.gateFail")} · ${gateFails.length}`
-                      : t("panel.score.gatePass"),
+                    value: roundHumanOnly
+                      ? `${t("panel.score.gatePass")} · ${t("panel.score.gateNotJudged")}`
+                      : gateFails.length
+                        ? `${t("panel.score.gateFail")} · ${gateFails.length}`
+                        : t("panel.score.gatePass"),
                   },
                 ]}
               />
               <Text>
                 {Object.entries(bySplit).map(([split, row]: any) => (
                   <div key={split}>
-                    {split}: {pct(row?.human_pass)} ({row?.n ?? 0})
+                    {splitLabel(split)}: {pct(row?.human_pass)} ({row?.n ?? 0})
                   </div>
                 ))}
               </Text>
@@ -443,7 +472,9 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
           <Stack>
             {history.map((row) => (
               <Text key={row.round}>
-                {row.round} · {t("panel.stats.humanPass")} {pct(row.human_pass)} · persona {pct(row.persona_pass)} ·{" "}
+                {row.round} · {t("panel.stats.humanPass")} {pct(row.human_pass)} ·{" "}
+                {t("panel.score.personaPass")}{" "}
+                {row.review_mode === "human-only" ? t("panel.score.notJudged") : pct(row.persona_pass)} ·{" "}
                 {t("panel.history.samples", { n: row.samples ?? 0 })}
               </Text>
             ))}

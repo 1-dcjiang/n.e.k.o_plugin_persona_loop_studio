@@ -209,6 +209,24 @@ class PanelContracts(unittest.TestCase):
     def test_brief_is_editable_and_saved(self):
         self.assertIn('useLocalState("briefDraft"', self.tsx)
 
+    def test_late_state_still_seeds_the_editor(self):
+        """useLocalState 只吃首渲染值；状态晚到时编辑框不能是空的。"""
+        self.assertIn("if (!draft && persona.text) setDraft(persona.text)", self.tsx)
+
+    def test_discard_button_is_wired(self):
+        """B2：改过人设后要有一条「放弃旧轮重开」的出路。"""
+        self.assertIn('call("run_round", { fresh: true })', self.tsx)
+
+    def test_status_is_localized(self):
+        self.assertIn("statusLabel(run.status", self.tsx)
+        self.assertNotIn('{run.status || "idle"}', self.tsx)
+
+    def test_privacy_notice_present(self):
+        self.assertIn('t("panel.model.privacy")', self.tsx)
+
+    def test_host_t_fallback_never_prints_raw_keys(self):
+        self.assertIn("value === key ? fallback : value", self.tsx)
+
 
 class Manifest(unittest.TestCase):
     def setUp(self):
@@ -235,14 +253,42 @@ class Manifest(unittest.TestCase):
 
 
 class I18n(unittest.TestCase):
-    def test_every_panel_key_is_translated(self):
+    """宿主查词是 `bundle.get("panel.title")`（扁平、带点），不展开嵌套对象。
+
+    v0.1.1 的键是用嵌套 JSON 写的，测试也按嵌套去查，所以「全都有」是假绿：
+    面板上实际显示的是一屏 `panel.xxx`。这里的断言必须复刻宿主的查法。
+    """
+
+    def _bundles(self):
+        return {
+            locale: json.loads((ROOT / "i18n" / f"{locale}.json").read_text(encoding="utf-8"))
+            for locale in ("zh-CN", "en")
+        }
+
+    def test_bundles_are_flat(self):
+        for locale, data in self._bundles().items():
+            nested = [k for k, v in data.items() if not isinstance(v, str)]
+            self.assertEqual(nested, [], f"{locale} 里还有嵌套对象，宿主查不到：{nested}")
+
+    def test_every_panel_key_resolves_the_way_the_host_resolves(self):
         tsx = (ROOT / "ui" / "panel.tsx").read_text(encoding="utf-8")
         keys = set(re.findall(r't\("([a-zA-Z0-9_.]+)"', tsx))
         self.assertGreater(len(keys), 30)
-        for locale in ("zh-CN", "en"):
-            data = json.loads((ROOT / "i18n" / f"{locale}.json").read_text(encoding="utf-8"))
-            missing = [k for k in keys if _lookup(data, k) is None]
+        for locale, data in self._bundles().items():
+            missing = [k for k in keys if not isinstance(data.get(k), str)]
             self.assertEqual(missing, [], f"{locale} 缺少: {missing}")
+
+    def test_locales_share_the_same_key_set(self):
+        bundles = self._bundles()
+        self.assertEqual(set(bundles["zh-CN"]), set(bundles["en"]))
+
+    def test_placeholder_tokens_match(self):
+        def tokens(value: str) -> set[str]:
+            return set(re.findall(r"\{(\w+)\}", value))
+
+        for key, zh in self._bundles()["zh-CN"].items():
+            en = self._bundles()["en"].get(key, "")
+            self.assertEqual(tokens(zh), tokens(en), f"{key} 的占位符对不上")
 
 
 def _lookup(data: dict, dotted: str):
