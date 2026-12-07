@@ -1,19 +1,17 @@
-"""不依赖宿主的单元测试：`python -m unittest discover -s tests`"""
+"""不依赖宿主的单元测试：`python -m unittest discover -s tests -t .` 或 `pytest`"""
 
 from __future__ import annotations
 
 import json
 import re
-import sys
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+from core.hints import TAG_GUIDE, rank_tags
+from core.lint import lint_persona
+from core.reviewer import TAGS, parse_verdicts
 
-from core.hints import TAG_GUIDE, rank_tags          # noqa: E402
-from core.lint import lint_persona                    # noqa: E402
-from core.reviewer import TAGS, parse_verdicts        # noqa: E402
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def _known_tags() -> set[str]:

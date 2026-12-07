@@ -56,6 +56,17 @@ persona_loop_studio/
 
 依赖：无第三方 Python 包（persona-loop 的脚本全是标准库），只需要一个兼容 OpenAI 的接口和 Key。
 
+## 权限
+
+`plugin.toml` 里声明了 4 项权限，只在你点按钮跑一轮时才会用到：
+
+- `system.process:spawn` —— 执行随包内置的 persona-loop 脚本（不下载、不执行外部代码）
+- `system.fs:write` —— 在插件自己的运行目录写样本、判词、报告和设置
+- `system.env:read` —— 面板里没填 Key 时从环境变量取
+- `system.network:connect` —— 只连你填的那个 Base URL
+
+声明是必需的：宿主按这份清单放行，没声明的能力会被拒绝。
+
 ## 跑起来要花多少钱
 
 一轮 120 条样本 ≈ 120 次生成 + 3 个批次各一次审稿 + 1 次二次意见。按常见价格是几毛到几块人民币。第一次建议把 `round_size` 改成 40 先验证链路。
@@ -78,13 +89,22 @@ persona_loop_studio/
 测试：
 
 ```bash
-python -m unittest discover -s tests   # 12 个单测，不联网
-python tests/smoke_pipeline.py         # 整链路烟测，不联网，会打印 scores.json 关键字段
+python -m unittest discover -s tests -t .   # 12 个单测，不联网
+python -m tests.smoke_pipeline               # 整链路烟测，不联网，会打印 scores.json 关键字段
 ```
 
-发版走官方 CLI（本仓库**故意不内置** `.github/workflows/release.yml`：publish 会校验标准工作流，
-自行捏造会挡住发布）：`uv run neko-plugin check persona_loop_studio` → 提交推送 →
-首次到 <https://market.project-neko.cn/#/upload> 提审 → `uv run neko-plugin publish persona_loop_studio`。
+发版走官方 CLI。仓库里的 `.github/workflows/verify.yml`、`release.yml` 是
+`neko-plugin setup-repo --git --github-actions` 生成的标准模板（头部带 `managed-template`，
+不要手改；改了会被 publish 判成非标准工作流）：
+
+```bash
+neko-plugin check . --release     # 发版前自检：清单、权限、仓库整洁度
+git push                          # 推 tag 之前先让 verify.yml 跑绿
+git tag v0.1.0 && git push origin v0.1.0   # release.yml 构建 .neko-plugin 并建 Release
+```
+
+Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main`
+构建，带构建产物和 attestation；Market 提审在 <https://market.project-neko.cn/#/upload> 自行完成。
 
 ## 已知限制
 

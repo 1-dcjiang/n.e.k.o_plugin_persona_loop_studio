@@ -5,6 +5,10 @@ __pycache__/
 .env
 *.log
 
+# 官方 setup-repo 要求的条目
+.pytest_cache/
+store.db
+
 # 本地运行产物（插件实际写在宿主数据目录，这里只防手滑）
 data/
 projects/

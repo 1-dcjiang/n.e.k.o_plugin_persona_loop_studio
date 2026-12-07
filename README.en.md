@@ -66,6 +66,17 @@ Install `persona_loop_studio.neko-plugin` through the plugin manager, or drop th
 No third-party Python packages — the persona-loop scripts are standard library only. You need an
 OpenAI-compatible endpoint and a key.
 
+## Permissions
+
+`plugin.toml` declares four permissions, used only while a round you started is running:
+
+- `system.process:spawn` — run the bundled persona-loop scripts (nothing is downloaded or fetched)
+- `system.fs:write` — write samples, verdicts, reports and settings inside the plugin's own run directory
+- `system.env:read` — read the API key from the environment when the panel field is empty
+- `system.network:connect` — contact only the Base URL you configure
+
+They are required: the host grants capabilities strictly from this list.
+
 ## Cost
 
 A 120-sample round ≈ 120 generations + one review per batch + one second opinion. Usually cents to
@@ -93,14 +104,23 @@ Local install (either):
 Tests:
 
 ```bash
-python -m unittest discover -s tests   # 12 unit tests, offline
-python tests/smoke_pipeline.py         # full pipeline smoke test, offline
+python -m unittest discover -s tests -t .   # 12 unit tests, offline
+python -m tests.smoke_pipeline               # full pipeline smoke test, offline
 ```
 
-Publishing uses the official CLI. This repo deliberately ships **no** `.github/workflows/release.yml`:
-`publish` verifies the standard workflow, and a hand-made one blocks it. Flow:
-`uv run neko-plugin check persona_loop_studio` → commit & push → first review at
-<https://market.project-neko.cn/#/upload> → `uv run neko-plugin publish persona_loop_studio`.
+Publishing uses the official CLI. `.github/workflows/verify.yml` and `release.yml` are the standard
+templates produced by `neko-plugin setup-repo --git --github-actions` (they carry a
+`managed-template` header — editing them makes `publish` treat the repo as non-standard):
+
+```bash
+neko-plugin check . --release              # manifest, permissions, clean working tree
+git push                                   # let verify.yml go green before tagging
+git tag v0.1.0 && git push origin v0.1.0   # release.yml builds the .neko-plugin and creates the Release
+```
+
+The Release is built by the reusable workflow
+`Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main` with the artifact and an
+attestation; the Market submission itself happens at <https://market.project-neko.cn/#/upload>.
 
 ## Known limitations
 

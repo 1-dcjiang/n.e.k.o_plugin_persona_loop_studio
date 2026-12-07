@@ -3,7 +3,7 @@
 它验证的是「插件传给脚本的参数」和「插件写出的判词格式」都能被 persona-loop 接受，
 不验证模型质量。用法：
 
-    python tests/smoke_pipeline.py
+    python -m tests.smoke_pipeline
 """
 
 from __future__ import annotations

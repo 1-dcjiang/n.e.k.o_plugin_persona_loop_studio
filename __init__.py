@@ -20,10 +20,10 @@ import time
 from pathlib import Path
 
 from plugin.sdk.plugin import (
+    Err,
     NekoPluginBase,
     Ok,
     SdkError,
-    Err,
     neko_plugin,
     plugin_entry,
     tr,

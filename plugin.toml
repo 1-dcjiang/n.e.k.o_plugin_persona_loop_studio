@@ -74,15 +74,16 @@ script_timeout = 1800
 
 # ---------------------------------------------------------------- 权限声明
 #
-# 0.9.x 的宿主不认 [permissions.*] 这两张表（本机装的 0.13.0 插件也没有声明），
-# 早期的 TOML 校验若开了 extra=forbid，多出来的顶层表会让整个插件加载失败。
-# 所以这里先注释掉：功能不依赖它，只是审核/审计用的声明。
-# 目标版本 ≥ 支持权限清单后再取消注释即可，格式取自 docs/plugins/plugin-toml.md。
-#
-# [permissions.require]
-# "system.process:spawn" = { reason = "运行内置的 persona-loop 脚本（发场景/出样本/静态检查/切批次/合并报告）" }
-# "system.fs:read" = { reason = "读取人设文件与运行产物" }
-# "system.fs:write" = { reason = "写入运行目录、样本、审稿结果与报告" }
-#
-# [permissions.ask]
-# "system.network:connect" = { reason = "用你自己的 API Key 调用出样本模型与审稿模型" }
+# 你点一次「跑一轮」，插件才会做下面这些事；不点就不动。
+
+[permissions.require."system.process:spawn"]
+reason = { zh-CN = "运行随插件内置的 persona-loop 脚本（发场景、出样本、静态检查、切批次、合并报告），只用随包脚本，不下载不执行外部代码。", en = "Run the vendored persona-loop scripts bundled with this plugin (make scenarios, generate samples, lint, split batches, merge reports). Only bundled scripts are executed; nothing is downloaded or run from outside." }
+
+[permissions.require."system.fs:write"]
+reason = { zh-CN = "在插件自己的运行目录里写入样本、审稿结果、评分报告与设置文件。", en = "Write samples, review verdicts, score reports and settings inside the plugin's own run directory." }
+
+[permissions.require."system.env:read"]
+reason = { zh-CN = "读取环境变量里的 API Key（如你在面板里没填），用于调用你自己的模型接口。", en = "Read the API key from environment variables when you have not filled it in the panel, to call your own model endpoint." }
+
+[permissions.require."system.network:connect"]
+reason = { zh-CN = "用你自己提供的 Base URL 和 Key 调用出样本模型与审稿模型；只连你填的地址。", en = "Call the sampling and reviewing models through the Base URL and key you provide; only the endpoint you configure is contacted." }

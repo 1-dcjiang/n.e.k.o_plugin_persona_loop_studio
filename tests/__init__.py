@@ -1,0 +1,1 @@
+"""测试包：让 `python -m unittest discover -s tests -t .` 与 pytest 都能直接导入插件的 core 模块。"""
