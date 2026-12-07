@@ -16,6 +16,15 @@ from pathlib import Path
 def install_host_stub() -> None:
     if "plugin.sdk.plugin" in sys.modules:
         return
+    try:
+        # 真实宿主在场（CI 会把 N.E.K.O 源码放进 sys.path）时不要插手：
+        # 装了桩反而会把「插件跑在真宿主里」这件事测没了。
+        import importlib
+
+        importlib.import_module("plugin.sdk.plugin")
+        return
+    except Exception:
+        pass
 
     plugin_pkg = types.ModuleType("plugin")
     plugin_pkg.__path__ = []  # type: ignore[attr-defined]

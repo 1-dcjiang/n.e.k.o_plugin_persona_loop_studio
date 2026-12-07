@@ -37,8 +37,10 @@ class Harness(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        os.environ["PLS_TEST_DATA"] = self.tmp.name
         self.plugin = studio.PersonaLoopStudio(None)
+        # 数据目录固定到临时目录：CI 里有「测试不许写真实 N.E.K.O 数据目录」的守卫，
+        # 而真实宿主在场时桩不会生效，所以覆盖实例方法，不依赖环境变量。
+        self.plugin.data_path = lambda: Path(self.tmp.name)
         self.work = self.plugin._project
         (self.work / "persona.md").write_text("她住在老城区六楼，做夜班调音。\n", encoding="utf-8")
 
