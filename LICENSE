@@ -25,6 +25,14 @@ SOFTWARE.
 Third-party notice
 
 vendor/persona-loop/ is an unmodified copy of https://github.com/Eas00000n/persona-loop,
-distributed under the MIT License. Its original license text is kept at
-vendor/persona-loop/LICENSE, and its author retains copyright over that code.
-This plugin only orchestrates those scripts; it does not relicense them.
+snapshot commit 1707689b4a7ae867fc3fe399c8ad96cece42580d (2026-12-07).
+It is distributed under the MIT License, copyright (c) 2026 Eas0n
+(GitHub @Eas00000n, X @Remake___). Its original license text is kept unchanged at
+vendor/persona-loop/LICENSE, and provenance plus a per-file verification recipe is in
+vendor/persona-loop/UPSTREAM.md.
+
+The bundled scripts, prompts, rubrics and scenario banks are the upstream author's work,
+not ours. Nothing in this notice relicenses them, and this plugin's use of that code
+implies no endorsement by the upstream author. Our own code stays under the MIT terms
+above; if you reuse the vendored part, comply with the upstream license and keep its
+copyright notice.

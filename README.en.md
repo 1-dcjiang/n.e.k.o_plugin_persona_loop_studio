@@ -126,12 +126,29 @@ pass the gate (100 scored samples by default), it only proves connectivity.
 
 ## Relationship to upstream
 
-`vendor/persona-loop/` is an unmodified MIT copy of
-[Eas00000n/persona-loop](https://github.com/Eas00000n/persona-loop). This plugin only orchestrates,
-tracks progress and interprets results; scoring, gate thresholds and verdict format all come from
-the upstream scripts. Updating upstream means replacing that directory.
+## Relationship to upstream (credit and license)
 
-This plugin is MIT as well; `vendor/persona-loop/LICENSE` keeps the original license and attribution.
+The evaluation loop is not our invention. `vendor/persona-loop/` is an **unmodified copy** of
+[persona-loop](https://github.com/Eas00000n/persona-loop) by **Eas0n**
+(GitHub [@Eas00000n](https://github.com/Eas00000n), X [@Remake___](https://x.com/Remake___)), MIT licensed.
+
+- Snapshot commit: `1707689` (2026-12-07). All 16 files were compared as git blobs against that
+  commit and match exactly; `.gitattributes` marks `vendor/** -text` so this repo never rewrites
+  their line endings.
+- Provenance, the verification commands, what was deliberately left out (`docs/`, `examples/`) and
+  what upstream changed afterwards are in [`vendor/persona-loop/UPSTREAM.md`](./vendor/persona-loop/UPSTREAM.md).
+- Upstream's `LICENSE` is kept verbatim at `vendor/persona-loop/LICENSE` — Copyright (c) 2026 Eas0n,
+  unedited and unreplaced.
+
+Division of labour: this plugin only orchestrates and presents — it runs the scripts, queues work,
+resumes rounds, aggregates tags, writes prescriptions and renders the panel. Scoring rules, the review
+rubric and the verdict format all come from the upstream scripts; nothing there was rewritten or
+relicensed, the upstream author keeps copyright over it, and using it does not imply their endorsement
+of this plugin.
+
+Our own code is MIT too (root `LICENSE`, whose third-party notice covers the vendored part). To upgrade
+the vendor, replace the whole directory with one upstream commit, update the commit id in `UPSTREAM.md`,
+then re-run the unit and smoke tests — do not hand-edit individual files, or "unmodified" stops being true.
 
 ## Repository
 

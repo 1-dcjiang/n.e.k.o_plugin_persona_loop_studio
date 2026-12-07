@@ -89,11 +89,17 @@ persona_loop_studio/
 
 一轮 120 条样本 ≈ 120 次生成 + 3 个批次各一次审稿 + 1 次二次意见。按常见价格是几毛到几块人民币。第一次建议先把 `round_size` 改成 40 验证链路——但注意 40 条必然过不了闸门（默认要 100 条），那只是连通性测试。
 
-## 与上游的关系
+## 与上游的关系（署名与许可）
 
-`vendor/persona-loop/` 是 [Eas00000n/persona-loop](https://github.com/Eas00000n/persona-loop) 的 MIT 副本（scripts / agents / references / assets），只读不改。本插件负责编排、进度、结果解读；评分口径、闸门阈值、判词格式全部沿用上游脚本，不重新实现——这样上游更新时替换 vendor 目录即可。
+评测流程不是本插件发明的。`vendor/persona-loop/` 是 [persona-loop](https://github.com/Eas00000n/persona-loop) 的**未修改副本**，作者 **Eas0n**（GitHub [@Eas00000n](https://github.com/Eas00000n)，X [@Remake___](https://x.com/Remake___))，MIT 许可。
 
-插件自身的代码同样以 MIT 发布；`vendor/persona-loop/LICENSE` 保留原许可与署名。
+- 快照提交：`1707689`（2026-12-07）；16 个文件逐一对过 git blob，与上游完全一致，`.gitattributes` 里 `vendor/** -text` 保证行尾不被本仓库改写。
+- 来源、验证命令、未收录的 `docs/` 与 `examples/`、以及「上游之后又改了什么」，都写在 [`vendor/persona-loop/UPSTREAM.md`](./vendor/persona-loop/UPSTREAM.md)。
+- 上游的 `LICENSE` 原样保留在 `vendor/persona-loop/LICENSE`（Copyright (c) 2026 Eas0n），没有被改写或替换。
+
+分工：本插件只做编排与呈现——调脚本、排队、续跑、聚合标签、给处方、渲染面板。评分口径、判定 rubric、判词格式全部来自上游脚本，没有改写、也没有重新授权；上游作者对这部分代码保留著作权，本插件使用这些代码不代表上游为本插件背书。
+
+插件自己的代码同样以 MIT 发布，见根目录 `LICENSE`（其中的 Third-party notice 段说明了 vendored 部分）。要升级 vendors，整目录替换上游某次提交，更新 `UPSTREAM.md` 里的提交号，再跑单测与烟测——不要逐文件手改，否则「未修改」这句话就不成立了。
 
 ## 仓库与发版
 

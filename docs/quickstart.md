@@ -99,3 +99,11 @@ Key 在面板里没填时，会回退读环境变量 `NEKO_PERSONA_API_KEY` / `P
 （面板优先）。想回到出厂值：把 `settings.json` 里对应的键删掉，或在面板里重新填。
 
 **人设改坏了想回退。** 每次保存都会在 `versions/persona-vN.md` 留一份历史，运行目录在面板最下面。
+
+## 这套评测是谁的
+
+评测流程来自开源项目 [persona-loop](https://github.com/Eas00000n/persona-loop)，作者 **Eas0n**（GitHub
+[@Eas00000n](https://github.com/Eas00000n)，X [@Remake___](https://x.com/Remake___)），MIT 许可。
+
+本插件只负责调流程、排队、续跑和显示结果；脚本、场景库、判定 rubric 都是原作者的原文（随包副本未修改，
+版本与校验方式见 `vendor/persona-loop/UPSTREAM.md`）。改人设的方法论也归原作者，不是我们总结出来的。
