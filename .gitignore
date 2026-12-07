@@ -12,4 +12,4 @@ store.db
 # 本地运行产物（插件实际写在宿主数据目录，这里只防手滑）
 data/
 projects/
-settings.json
+# 注意：不要在这里写裸 settings.json，会连带忽略官方生成的 .vscode/settings.json
