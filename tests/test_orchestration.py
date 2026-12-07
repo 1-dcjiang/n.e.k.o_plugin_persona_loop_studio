@@ -18,19 +18,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _load_studio():
+def _bootstrap():
     """先装宿主桩，再导入插件模块；导入放进函数里，避免模块级 import 位置告警。"""
     if str(ROOT.parent) not in sys.path:  # 让 `import persona_loop_studio` 生效
         sys.path.insert(0, str(ROOT.parent))
-    from tests.support import install_host_stub
+    from tests import support
 
-    install_host_stub()
+    support.install_host_stub()
     import persona_loop_studio
 
-    return persona_loop_studio
+    return persona_loop_studio, support.silence_logger
 
 
-studio = _load_studio()
+studio, silence_logger = _bootstrap()
 
 
 class Harness(unittest.TestCase):
@@ -41,6 +41,8 @@ class Harness(unittest.TestCase):
         # 数据目录固定到临时目录：CI 里有「测试不许写真实 N.E.K.O 数据目录」的守卫，
         # 而真实宿主在场时桩不会生效，所以覆盖实例方法，不依赖环境变量。
         self.plugin.data_path = lambda: Path(self.tmp.name)
+        # 真实宿主的 logger 是懒加载的，第一次写日志就会去建真实日志目录，这里换掉。
+        silence_logger(self.plugin)
         self.work = self.plugin._project
         (self.work / "persona.md").write_text("她住在老城区六楼，做夜班调音。\n", encoding="utf-8")
 

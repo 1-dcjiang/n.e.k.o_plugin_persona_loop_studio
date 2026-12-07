@@ -7,10 +7,34 @@
 
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 import types
 from pathlib import Path
+
+
+class NullLogger:
+    """吞掉所有日志调用。
+
+    真实宿主的 logger 是懒加载的：第一次 `.debug()` 才会去建
+    `~/.local/share/N.E.K.O/...` 这类目录。CI 有「测试不许写真实数据目录」的守卫，
+    所以测试里把它换成这个。
+    """
+
+    def debug(self, *_args, **_kwargs) -> None:
+        pass
+
+    info = warning = error = exception = critical = debug
+
+    def bind(self, **_kwargs) -> "NullLogger":
+        return self
+
+
+def silence_logger(plugin) -> None:
+    plugin.logger = NullLogger()
+    if hasattr(plugin, "sdk_logger"):
+        plugin.sdk_logger = plugin.logger
 
 
 def install_host_stub() -> None:
@@ -19,8 +43,6 @@ def install_host_stub() -> None:
     try:
         # 真实宿主在场（CI 会把 N.E.K.O 源码放进 sys.path）时不要插手：
         # 装了桩反而会把「插件跑在真宿主里」这件事测没了。
-        import importlib
-
         importlib.import_module("plugin.sdk.plugin")
         return
     except Exception:
