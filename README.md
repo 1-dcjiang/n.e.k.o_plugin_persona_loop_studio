@@ -1,0 +1,94 @@
+# 人设调校台 · persona_loop_studio
+
+**中文** · [English](./README.en.md)
+
+把 [persona-loop](https://github.com/Eas00000n/persona-loop) 的「盲测 → 打分 → 改人设 → 复测」流程，做成 N.E.K.O 插件市场里可以装的一个**向导面板**。
+
+## 为什么是开发工具，不是运行期插件
+
+| | 运行期插件 | 这里的选择 |
+| --- | --- | --- |
+| `passive` | false，等 Agent 调用 | **true**，Agent 永远不把它当工具 |
+| 注册 `llm_tool` | 会 | **不会** |
+| 注入系统提示 / 监听消息 | 常见 | **不会**，一个事件都不订阅 |
+| 什么时候工作 | 用户聊天时 | **只有你打开面板点按钮时** |
+| 作用对象 | 她的行为 | 她的**人设文件** |
+
+调人设这件事天然是离线的：要跑几十上百条样本、要花几分钟、要你自己判断改哪一句。塞进对话流只会让她在聊天中途莫名其妙地开始评测自己。所以这个插件是工作台，不是她的能力。
+
+## 它做了什么
+
+```
+人设 ──▶ 静态体检（不花钱，秒出）
+        └─▶ 发场景 ──▶ 并发出样本 ──▶ 切批次
+                                       ├─▶ 盲审（另一个模型，看不到人设）
+                                       └─▶ 二次意见（算审稿人自己的一致率）
+                                              │
+                       标签聚合 ──▶ 病根与处方 ──▶ 你改一句 ──▶ 复测
+```
+
+- **静态体检**：19 条确定性规则，专挑「必然出戏」的写法（助手词、绝对化、没有台词样例、人设自身用 markdown 导致回复带列表……）。
+- **盲审**：审稿模型只拿到 `batch-NN.md`（对方说什么 + 她回什么），拿不到人设、拿不到上一轮分数。
+- **病根与处方**：26 个标签每个都对应「表现 / 该动人设哪一句 / 常见根因」，不是给个分数就完事。
+- **防刷分**：场景有 lock 文件，用过的不会再抽；改完人设换新场景复测。
+
+## 目录
+
+```
+persona_loop_studio/
+├── plugin.toml           # 清单：id / 入口 / UI / 权限
+├── __init__.py           # 插件类：动作、流水线、子进程编排、快照
+├── config.schema.json    # 设置项与默认值
+├── core/
+│   ├── lint.py           # 人设静态体检（纯规则，无网络）
+│   ├── hints.py          # 26 个标签 → 人设处方
+│   └── reviewer.py       # OpenAI 兼容审稿人 + 严格 JSONL 输出
+├── ui/panel.tsx          # 托管面板（@neko/plugin-ui）
+├── i18n/{zh-CN,en}.json
+├── docs/quickstart.md    # 面板里的「第一次调人设」指南
+├── tests/test_core.py    # 体检/处方/判词解析 的单元测试
+└── vendor/persona-loop/  # MIT 副本：scripts / agents / references / assets
+```
+
+## 安装
+
+在插件管理里安装 `persona_loop_studio.neko-plugin`（本地安装包），或在源码树里放到 `plugin/plugins/persona_loop_studio/`。
+
+依赖：无第三方 Python 包（persona-loop 的脚本全是标准库），只需要一个兼容 OpenAI 的接口和 Key。
+
+## 跑起来要花多少钱
+
+一轮 120 条样本 ≈ 120 次生成 + 3 个批次各一次审稿 + 1 次二次意见。按常见价格是几毛到几块人民币。第一次建议把 `round_size` 改成 40 先验证链路。
+
+## 与上游的关系
+
+`vendor/persona-loop/` 是 [Eas00000n/persona-loop](https://github.com/Eas00000n/persona-loop) 的 MIT 副本（scripts / agents / references / assets），只读不改。本插件负责编排、进度、结果解读；评分口径、闸门阈值、判词格式全部沿用上游脚本，不重新实现——这样上游更新时替换 vendor 目录即可。
+
+插件自身的代码同样以 MIT 发布；`vendor/persona-loop/LICENSE` 保留原许可与署名。
+
+## 仓库与发版
+
+公开仓库：<https://github.com/1-dcjiang/n.e.k.o_plugin_persona_loop_studio>
+
+开发版安装（二选一）：
+
+1. 放进 N.E.K.O 源码树的 `plugin/plugins/persona_loop_studio/`；
+2. 或复制到 `%LOCALAPPDATA%\N.E.K.O\.neko-plugin-installations\plugins\persona_loop_studio\`，重启客户端。
+
+测试：
+
+```bash
+python -m unittest discover -s tests   # 12 个单测，不联网
+python tests/smoke_pipeline.py         # 整链路烟测，不联网，会打印 scores.json 关键字段
+```
+
+发版走官方 CLI（本仓库**故意不内置** `.github/workflows/release.yml`：publish 会校验标准工作流，
+自行捏造会挡住发布）：`uv run neko-plugin check persona_loop_studio` → 提交推送 →
+首次到 <https://market.project-neko.cn/#/upload> 提审 → `uv run neko-plugin publish persona_loop_studio`。
+
+## 已知限制
+
+- **Key 存明文**：写在插件数据目录的 `settings.json` 里（`<数据根>/plugins/persona_loop_studio/data/`）。这是本机文件，但不要把它拷进共享目录。
+- **审稿人不是人**：它的一致性靠二次意见估计，不保证绝对准确。分数绝对值意义有限，趋势和标签分布才是重点。
+- **最终验收**：`--final` 会用封存集，只能跑一次，跑完请新建人设版本再继续。
+- **仅中文场景库**：内置语料是 `zh.txt`；要英文场景得自己在 `assets/scenarios/en.txt` 里补。

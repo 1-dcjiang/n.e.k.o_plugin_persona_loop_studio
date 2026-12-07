@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.neko-plugin
+.venv/
+.env
+*.log
+
+# 本地运行产物（插件实际写在宿主数据目录，这里只防手滑）
+data/
+projects/
+settings.json

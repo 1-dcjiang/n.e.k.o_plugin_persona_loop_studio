@@ -1,0 +1,105 @@
+{
+  "context": {
+    "title": "Persona Loop Studio"
+  },
+  "panel": {
+    "title": "Persona Loop Studio",
+    "subtitle": "Tune your own character: batch scenarios, blind review, tag-based diagnosis. A dev tool, not a runtime plugin.",
+    "status": "Status",
+    "refresh": "Refresh",
+    "vendorMissing": "The bundled persona-loop scripts are missing (vendor/persona-loop/scripts). Reinstall the plugin.",
+    "stats": {
+      "personaScore": "Persona check",
+      "personaChars": "Characters",
+      "humanPass": "Human-likeness",
+      "scored": "Samples judged"
+    },
+    "steps": {
+      "title": "Flow",
+      "persona": "Persona",
+      "personaBody": "Paste the persona you actually run. The static check catches the writing that will always break character, for free.",
+      "model": "Models",
+      "modelBody": "One model writes the replies, another reviews them — ideally a different vendor. Self-review inflates scores.",
+      "samples": "Run a round",
+      "samplesBody": "Scenarios, samples and batches are generated automatically. 120 samples takes a few minutes.",
+      "review": "Blind review",
+      "reviewBody": "The reviewer sees only the conversation: no persona, no round number. It returns pass/meh/fail plus tags.",
+      "fix": "Patch",
+      "fixBody": "Read 病根与处方: every tag maps to one sentence in the persona. Edit that sentence, do not rewrite the file.",
+      "again": "Re-test",
+      "againBody": "Run again with fresh scenarios (used ones are locked). Check whether the pass rate really moved.",
+      "current": "Suggested next step: {step}."
+    },
+    "persona": {
+      "title": "Persona",
+      "label": "Full persona text",
+      "placeholder": "Who she is, how she talks, what she never does. Include at least two real lines she would say.",
+      "save": "Save persona",
+      "clean": "No issues found",
+      "cleanBody": "Ready to generate samples."
+    },
+    "model": {
+      "title": "Models",
+      "baseUrl": "API base URL",
+      "model": "Generation model",
+      "key": "API key",
+      "keySet": "Saved (leave empty to keep)",
+      "reviewerModel": "Reviewer model",
+      "reviewerHint": "Empty = use the generation model (not recommended)",
+      "reviewerBaseUrl": "Reviewer base URL",
+      "sameAsBase": "Empty = same as above",
+      "reviewerTip": "Use a different vendor for review: one model acting as both player and judge inflates the score.",
+      "save": "Save settings"
+    },
+    "run": {
+      "title": "Run",
+      "idle": "Idle",
+      "start": "Run a round",
+      "stop": "Stop",
+      "openFolder": "Open work folder",
+      "costHint": "About {n} samples this round, so real API cost. Do one small run first.",
+      "noLog": "No runs yet."
+    },
+    "score": {
+      "title": "Latest score",
+      "empty": "No score yet",
+      "emptyBody": "Pass rate, interval and per-split numbers appear after a round.",
+      "humanPass": "Human-likeness",
+      "ci": "95% interval",
+      "personaPass": "In character",
+      "flat": "Flat replies",
+      "holdoutGap": "Holdout gap",
+      "gate": "Gate",
+      "gatePass": "pass",
+      "gateFail": "fail"
+    },
+    "hints": {
+      "title": "Diagnosis",
+      "empty": "No diagnosis yet",
+      "emptyBody": "After a round, the dominant tags are ranked with the exact persona line to change.",
+      "fix": "Fix: ",
+      "cause": "Root cause: "
+    },
+    "history": {
+      "title": "History",
+      "empty": "No rounds yet.",
+      "workdir": "Work folder: "
+    }
+  },
+  "actions": {
+    "savePersona": { "label": "Save persona" },
+    "saveSettings": { "label": "Save settings" },
+    "runRound": { "label": "Run a round" },
+    "cancel": { "label": "Stop", "confirm": "Stop this round? Samples already generated are kept." },
+    "poll": { "label": "Refresh" },
+    "openFolder": { "label": "Open work folder" }
+  },
+  "entries": {
+    "savePersona": { "name": "Save persona", "description": "Save the persona text and lint it." },
+    "saveSettings": { "name": "Save model settings", "description": "Save generation and review model settings." },
+    "runRound": { "name": "Run a persona test round", "description": "Scenarios, samples, blind review, report." },
+    "cancelRun": { "name": "Stop the round", "description": "Stop the running round." },
+    "poll": { "name": "Refresh status", "description": "Read current progress and score." },
+    "openFolder": { "name": "Open work folder", "description": "Open the round output folder." }
+  }
+}

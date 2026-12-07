@@ -1,0 +1,105 @@
+{
+  "context": {
+    "title": "人设调校台"
+  },
+  "panel": {
+    "title": "人设调校台",
+    "subtitle": "给自己猫娘调人设：批量发场景、盲审打分、按标签定位病根。这是调试工具，不参与日常对话。",
+    "status": "状态",
+    "refresh": "刷新",
+    "vendorMissing": "内置的 persona-loop 脚本不见了（vendor/persona-loop/scripts）。插件目录被改动过，请重新安装。",
+    "stats": {
+      "personaScore": "人设体检分",
+      "personaChars": "人设字数",
+      "humanPass": "人类感通过率",
+      "scored": "已评样本"
+    },
+    "steps": {
+      "title": "调校流程",
+      "persona": "放人设",
+      "personaBody": "把现在正在用的人设粘进来。静态体检先挑出必然出戏的写法，这一步不花钱。",
+      "model": "配模型",
+      "modelBody": "出样本用一个模型，审稿用另一个（最好不同家）。自己审自己会系统性偏高。",
+      "samples": "跑一轮",
+      "samplesBody": "自动切场景、并发出样本、切批次。一轮 120 条大约几分钟。",
+      "review": "盲审",
+      "reviewBody": "审稿模型只看对话，看不到人设，也不知道这是第几轮。它给 pass/meh/fail 和标签。",
+      "fix": "改人设",
+      "fixBody": "看「病根与处方」：每个标签对应一句人设里该动的话，照着改，别整篇重写。",
+      "again": "复测",
+      "againBody": "改完再跑一轮，换成新场景（旧场景会被锁住，防止刷分）。看通过率有没有真的上去。",
+      "current": "当前建议停在第 {step} 步。"
+    },
+    "persona": {
+      "title": "人设",
+      "label": "人设全文",
+      "placeholder": "把她是谁、怎么说话、底线是什么写下来。至少给两句真实台词。",
+      "save": "保存人设",
+      "clean": "静态体检没挑出问题",
+      "cleanBody": "可以开始跑样本了。"
+    },
+    "model": {
+      "title": "模型",
+      "baseUrl": "API 地址",
+      "model": "出样本模型",
+      "key": "API Key",
+      "keySet": "已保存（留空则不修改）",
+      "reviewerModel": "审稿模型",
+      "reviewerHint": "留空则沿用出样本模型（不推荐）",
+      "reviewerBaseUrl": "审稿 API 地址",
+      "sameAsBase": "留空则与上面相同",
+      "reviewerTip": "审稿模型换一家更可靠：同一个模型既当选手又当裁判，分数会虚高。",
+      "save": "保存设置"
+    },
+    "run": {
+      "title": "跑一轮",
+      "idle": "空闲",
+      "start": "开始跑一轮",
+      "stop": "停止",
+      "openFolder": "打开运行目录",
+      "costHint": "本轮约 {n} 条样本，会产生相应 API 费用；先跑一次确认能用再加量。",
+      "noLog": "还没有运行记录。"
+    },
+    "score": {
+      "title": "最新成绩",
+      "empty": "还没有成绩",
+      "emptyBody": "跑完一轮后这里显示通过率、置信区间和分层结果。",
+      "humanPass": "人类感通过",
+      "ci": "95% 区间",
+      "personaPass": "人设一致",
+      "flat": "平淡占比",
+      "holdoutGap": "留出集落差",
+      "gate": "闸门",
+      "gatePass": "通过",
+      "gateFail": "未通过"
+    },
+    "hints": {
+      "title": "病根与处方",
+      "empty": "还没有病根分析",
+      "emptyBody": "跑完一轮后会按标签聚合出最集中的问题，并给出人设里该动哪一句。",
+      "fix": "处方：",
+      "cause": "常见根因："
+    },
+    "history": {
+      "title": "历史",
+      "empty": "还没有历史轮次。",
+      "workdir": "运行目录："
+    }
+  },
+  "actions": {
+    "savePersona": { "label": "保存人设" },
+    "saveSettings": { "label": "保存设置" },
+    "runRound": { "label": "跑一轮" },
+    "cancel": { "label": "停止", "confirm": "停止当前这一轮？已经出的样本会保留。" },
+    "poll": { "label": "刷新状态" },
+    "openFolder": { "label": "打开运行目录" }
+  },
+  "entries": {
+    "savePersona": { "name": "保存人设", "description": "保存人设文本并做静态体检。" },
+    "saveSettings": { "name": "保存模型设置", "description": "保存出样本与审稿用的模型和 Key。" },
+    "runRound": { "name": "跑一轮人设测试", "description": "发场景、出样本、盲审、出报告。耗时几分钟。" },
+    "cancelRun": { "name": "停止本轮", "description": "终止正在跑的一轮。" },
+    "poll": { "name": "刷新状态", "description": "读取当前进度与最新分数。" },
+    "openFolder": { "name": "打开运行目录", "description": "在文件管理器里打开本轮产物。" }
+  }
+}

@@ -1,0 +1,88 @@
+[plugin]
+id = "persona_loop_studio"
+name = "人设调校台"
+type = "plugin"
+passive = true
+version = "0.1.0"
+entry = "plugin.plugins.persona_loop_studio:PersonaLoopStudio"
+
+description = """
+给自己猫娘调人设的开发工具。把 persona-loop 的「发场景 → 批量出样本 → 盲审打分 → 定位病根 → 改人设 → 复测」做成一个向导面板：
+自动切场景、并发跑样本、用独立的审稿模型盲评、按标签聚合出「哪一句人设话在拖后腿」，并给出可执行的修改处方。
+它不接管日常对话、不注入提示词、不改变她的行为——只在你打开面板时才工作，属于调试工具而非运行期插件。
+"""
+
+short_description = "人设调校向导：批量发场景、并发出样本、盲审打分、按标签定位病根、给出改人设的处方并支持复测对比。"
+
+keywords = [
+    "persona", "persona-loop", "人设", "调人设", "猫娘", "prompt", "调试",
+    "evaluation", "review", "playground", "wizard", "devtool", "roleplay",
+]
+
+[plugin.author]
+name = "N.E.K.O community"
+
+[plugin.sdk]
+recommended = ">=0.1.0,<0.2.0"
+supported = ">=0.1.0,<0.3.0"
+
+[plugin.i18n]
+default_locale = "zh-CN"
+locales_dir = "i18n"
+
+[plugin.store]
+enabled = true
+
+[plugin.ui]
+enabled = true
+
+[[plugin.ui.panel]]
+id = "main"
+title = "人设调校台"
+entry = "ui/panel.tsx"
+context = "studio"
+permissions = ["state:read", "action:call"]
+
+[[plugin.ui.guide]]
+title = "第一次调人设"
+entry = "docs/quickstart.md"
+permissions = ["state:read"]
+
+[plugin_runtime]
+enabled = true
+auto_start = false
+
+[plugin_state]
+backend = "file"
+persist_mode = "auto"
+
+# ---------------------------------------------------------------- 默认参数
+# 面板里改这些值会写入 data/settings.json（面板优先），这里只是出厂默认。
+[persona_loop]
+python = ""                  # 留空 = 用宿主插件进程的解释器
+base_url = "https://api.deepseek.com/v1"
+model = ""                   # 出样本用的模型
+reviewer_base_url = ""       # 留空 = 与 base_url 相同
+reviewer_model = ""          # 审稿模型；建议换一家/换一个更强的模型
+temperature = 1.0
+max_tokens = 400
+round_size = 120             # lite 模式下每轮场景数
+batch_size = 40
+audit_size = 40
+concurrency = 6
+script_timeout = 1800
+
+# ---------------------------------------------------------------- 权限声明
+#
+# 0.9.x 的宿主不认 [permissions.*] 这两张表（本机装的 0.13.0 插件也没有声明），
+# 早期的 TOML 校验若开了 extra=forbid，多出来的顶层表会让整个插件加载失败。
+# 所以这里先注释掉：功能不依赖它，只是审核/审计用的声明。
+# 目标版本 ≥ 支持权限清单后再取消注释即可，格式取自 docs/plugins/plugin-toml.md。
+#
+# [permissions.require]
+# "system.process:spawn" = { reason = "运行内置的 persona-loop 脚本（发场景/出样本/静态检查/切批次/合并报告）" }
+# "system.fs:read" = { reason = "读取人设文件与运行产物" }
+# "system.fs:write" = { reason = "写入运行目录、样本、审稿结果与报告" }
+#
+# [permissions.ask]
+# "system.network:connect" = { reason = "用你自己的 API Key 调用出样本模型与审稿模型" }

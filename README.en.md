@@ -1,0 +1,115 @@
+# Persona Loop Studio · persona_loop_studio
+
+**English** · [中文](./README.md)
+
+A N.E.K.O plugin that turns [persona-loop](https://github.com/Eas00000n/persona-loop)'s
+"blind test → score → patch the persona → re-test" loop into a guided panel.
+
+## Why a dev tool, not a runtime plugin
+
+| | Runtime plugin | This |
+| --- | --- | --- |
+| `passive` | false, dispatched by the Agent | **true**, never dispatched |
+| Registers `llm_tool` | yes | **no** |
+| Injects system prompt / listens to messages | common | **no**, subscribes to nothing |
+| When it works | while you chat | **only when you press a button** |
+| What it touches | her behaviour | her **persona file** |
+
+Persona tuning is inherently offline: dozens to hundreds of samples, minutes of waiting, and you
+deciding which sentence to change. Putting that in the chat loop only makes her start evaluating
+herself mid-conversation. So this is a workbench, not one of her abilities.
+
+## What it does
+
+```
+persona ──▶ static lint (free, instant)
+           └─▶ scenarios ──▶ samples (concurrent) ──▶ batches
+                                                        ├─▶ blind review (another model, no persona)
+                                                        └─▶ second opinion (reviewer agreement)
+                                                               │
+                              tag aggregation ──▶ diagnosis ──▶ you edit one line ──▶ re-test
+```
+
+- **Static lint**: 19 deterministic rules aimed at writing that *always* breaks character
+  (assistant vocabulary, absolutes, no sample line, the persona itself written in markdown so the
+  replies come back as lists…).
+- **Blind review**: the reviewer only receives `batch-NN.md` (what they said, what she replied) —
+  no persona, no previous score.
+- **Diagnosis**: each of the 26 tags maps to *symptom / the exact persona line to change / usual
+  root cause*. Not just a score.
+- **No score farming**: scenario pools are locked; used scenarios never repeat, so a re-test uses
+  fresh material.
+
+## Layout
+
+```
+persona_loop_studio/
+├── plugin.toml           # manifest: id / entry / UI / permissions
+├── __init__.py           # plugin class: actions, pipeline, subprocesses, snapshot
+├── config.schema.json    # settings and defaults
+├── core/
+│   ├── lint.py           # persona lint (pure rules, no network)
+│   ├── hints.py          # 26 tags → persona prescriptions
+│   └── reviewer.py       # OpenAI-compatible reviewer + strict JSONL output
+├── ui/panel.tsx          # hosted panel (@neko/plugin-ui)
+├── i18n/{zh-CN,en}.json
+├── docs/quickstart.md    # the in-panel guide
+├── tests/                # unit tests + offline end-to-end smoke test
+└── vendor/persona-loop/  # MIT copy: scripts / agents / references / assets
+```
+
+## Install
+
+Install `persona_loop_studio.neko-plugin` through the plugin manager, or drop this directory into
+`plugin/plugins/persona_loop_studio/` in an N.E.K.O source checkout.
+
+No third-party Python packages — the persona-loop scripts are standard library only. You need an
+OpenAI-compatible endpoint and a key.
+
+## Cost
+
+A 120-sample round ≈ 120 generations + one review per batch + one second opinion. Usually cents to
+a couple of dollars. Start with `round_size = 40` to validate the wiring.
+
+## Relationship to upstream
+
+`vendor/persona-loop/` is an unmodified MIT copy of
+[Eas00000n/persona-loop](https://github.com/Eas00000n/persona-loop). This plugin only orchestrates,
+tracks progress and interprets results; scoring, gate thresholds and verdict format all come from
+the upstream scripts. Updating upstream means replacing that directory.
+
+This plugin is MIT as well; `vendor/persona-loop/LICENSE` keeps the original license and attribution.
+
+## Repository
+
+<https://github.com/1-dcjiang/n.e.k.o_plugin_persona_loop_studio>
+
+Local install (either):
+
+1. `plugin/plugins/persona_loop_studio/` in an N.E.K.O source checkout;
+2. copy to `%LOCALAPPDATA%\N.E.K.O\.neko-plugin-installations\plugins\persona_loop_studio\` and
+   restart the client.
+
+Tests:
+
+```bash
+python -m unittest discover -s tests   # 12 unit tests, offline
+python tests/smoke_pipeline.py         # full pipeline smoke test, offline
+```
+
+Publishing uses the official CLI. This repo deliberately ships **no** `.github/workflows/release.yml`:
+`publish` verifies the standard workflow, and a hand-made one blocks it. Flow:
+`uv run neko-plugin check persona_loop_studio` → commit & push → first review at
+<https://market.project-neko.cn/#/upload> → `uv run neko-plugin publish persona_loop_studio`.
+
+## Known limitations
+
+- **Keys are stored in plain text** in the plugin data directory
+  (`<data root>/plugins/persona_loop_studio/data/settings.json`). It is a local file, but do not
+  copy it into shared folders.
+- **The reviewer is not a human.** Agreement is estimated with a second opinion; absolute scores
+  are weak, trends and tag distribution are the signal.
+- **Final check** (`--final`) uses the sealed set and can only be run once. Start a new persona
+  version afterwards.
+- **Chinese scenario bank only.** `assets/scenarios/en.txt` exists but the UI copy and the quickstart
+  are Chinese-first.

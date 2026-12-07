@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "title": "人设调校台设置",
+  "type": "object",
+  "properties": {
+    "python": {
+      "type": "string",
+      "title": "Python 解释器",
+      "description": "运行内置 persona-loop 脚本用的解释器。留空则用宿主插件进程自己的解释器（推荐）。",
+      "default": ""
+    },
+    "base_url": {
+      "type": "string",
+      "title": "出样本 API 地址",
+      "description": "兼容 OpenAI 的接口根地址，例如 https://api.deepseek.com/v1",
+      "default": "https://api.deepseek.com/v1"
+    },
+    "model": {
+      "type": "string",
+      "title": "出样本模型",
+      "description": "你平时让她说话用的模型名。面板里填的会覆盖这里。",
+      "default": ""
+    },
+    "reviewer_base_url": {
+      "type": "string",
+      "title": "审稿 API 地址",
+      "description": "留空表示与出样本地址相同。建议换一家，避免自评虚高。",
+      "default": ""
+    },
+    "reviewer_model": {
+      "type": "string",
+      "title": "审稿模型",
+      "description": "盲审用的模型。留空则沿用出样本模型（不推荐）。",
+      "default": ""
+    },
+    "temperature": {
+      "type": "number",
+      "title": "采样温度",
+      "description": "必须与线上实际使用的温度一致，否则样本不代表她的真实表现。",
+      "default": 1.0,
+      "minimum": 0,
+      "maximum": 2
+    },
+    "max_tokens": {
+      "type": "integer",
+      "title": "单条回复上限",
+      "description": "出样本时每条回复的最大 token 数。",
+      "default": 400,
+      "minimum": 64,
+      "maximum": 4096
+    },
+    "round_size": {
+      "type": "integer",
+      "title": "每轮场景数",
+      "description": "≤120 走 lite 模式（更快更便宜）；>120 走标准模式。",
+      "default": 120,
+      "minimum": 20,
+      "maximum": 600
+    },
+    "batch_size": {
+      "type": "integer",
+      "title": "每批样本数",
+      "description": "一个审稿批次装多少条。太大审稿模型会开始偷懒。",
+      "default": 40,
+      "minimum": 10,
+      "maximum": 80
+    },
+    "audit_size": {
+      "type": "integer",
+      "title": "二次意见样本数",
+      "description": "从批次里抽出多少条再判一次，用来计算审稿人自己的一致率。0 表示关闭。",
+      "default": 40,
+      "minimum": 0,
+      "maximum": 120
+    },
+    "concurrency": {
+      "type": "integer",
+      "title": "出样本并发数",
+      "description": "并发太高会被限流，脚本自带重试。",
+      "default": 6,
+      "minimum": 1,
+      "maximum": 32
+    },
+    "script_timeout": {
+      "type": "integer",
+      "title": "单脚本超时（秒）",
+      "description": "任一阶段超过这个时间会被终止。",
+      "default": 1800,
+      "minimum": 60,
+      "maximum": 7200
+    }
+  }
+}

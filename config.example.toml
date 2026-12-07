@@ -1,0 +1,27 @@
+# persona_loop_studio 的配置模板。
+# 复制成 config/plugin.toml（或在插件管理里改），不要提交真实的 Key。
+#
+# 面板里填的值会写入插件数据目录的 settings.json，优先级高于这里：
+#   <数据根>/plugins/persona_loop_studio/data/settings.json
+
+[persona_loop]
+# 留空 = 用宿主插件进程自己的 Python 解释器（推荐；persona-loop 脚本只用标准库）
+python = ""
+
+# 出样本：兼容 OpenAI 的接口
+base_url = "https://api.deepseek.com/v1"
+model = ""
+
+# 审稿：建议换一家，避免同一个模型既当选手又当裁判
+reviewer_base_url = ""
+reviewer_model = ""
+
+# 必须与线上实际使用的采样温度一致，否则样本不代表她的真实表现
+temperature = 1.0
+
+max_tokens = 400
+round_size = 120      # ≤120 走 lite 模式；第一次建议先设 40 验证链路
+batch_size = 40
+audit_size = 40       # 二次意见样本数，0 = 关闭
+concurrency = 6
+script_timeout = 1800
