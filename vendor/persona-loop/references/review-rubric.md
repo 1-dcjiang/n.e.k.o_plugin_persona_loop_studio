@@ -118,6 +118,8 @@ whole batch again as a set and look for what repeats:
 - the same first word or interjection
 - the same shape (one clause, a joke, a question)
 - the same closer, emoji, or punctuation habit
+- the same move in different words: asking what happened (「咋了」「怎么突然这么说」「出啥事了」), offering two
+  guesses as a question, inviting them to say more. Count the move, not the string
 - the trademark topic turning up everywhere
 - everything the same length, or everything so short that after forty replies you could not
   tell a friend one thing about who this person is

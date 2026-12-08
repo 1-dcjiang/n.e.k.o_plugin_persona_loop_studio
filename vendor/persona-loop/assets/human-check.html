@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>persona check</title>
+<style>
+  :root {
+    --bg: #f4f3ef; --card: #ffffff; --ink: #1d1d1b; --soft: #6b6a65; --line: #dedcd4;
+    --them: #ecebe6; --me: #d9f0dc; --accent: #1f6f43; --accent-ink: #ffffff; --warn: #a2401f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --card: #20201e; --ink: #ecebe6; --soft: #a09e96; --line: #36352f;
+            --them: #2c2b28; --me: #234a31; --accent: #58b47f; --accent-ink: #0d1a12; --warn: #e08a66; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.55 -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 20px 16px 48px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .bar { flex: 1; height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .count { font-variant-numeric: tabular-nums; color: var(--soft); font-size: 14px; min-width: 64px; text-align: right; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  h1 { font-size: 22px; margin: 0 0 10px; }
+  h2 { font-size: 17px; margin: 0 0 12px; font-weight: 600; }
+  p { margin: 0 0 10px; }
+  .soft { color: var(--soft); font-size: 14px; }
+  .chat { display: flex; flex-direction: column; gap: 8px; }
+  .b { max-width: 88%; padding: 9px 13px; border-radius: 16px; white-space: pre-wrap; word-break: break-word; }
+  .them { background: var(--them); align-self: flex-start; border-bottom-left-radius: 5px; }
+  .me { background: var(--me); align-self: flex-end; border-bottom-right-radius: 5px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 4px; }
+  @media (max-width: 640px) { .pair { grid-template-columns: 1fr; } }
+  .side { border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+  .side .tag { font-weight: 700; font-size: 13px; color: var(--soft); margin-bottom: 8px; letter-spacing: .04em; }
+  .side.pick { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+  .actions { display: flex; gap: 10px; margin-top: 16px; flex-wrap: wrap; }
+  .actions.main { position: sticky; bottom: 0; background: var(--card); padding: 12px 0 6px; margin-top: 6px; z-index: 1; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+           border-radius: 10px; padding: 11px 14px; cursor: pointer; flex: 1; min-width: 120px; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent) inset; }
+  button.small { flex: 0 0 auto; min-width: 0; padding: 6px 11px; font-size: 14px; border-radius: 999px; }
+  kbd { font: 12px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-bottom-width: 2px;
+        border-radius: 5px; padding: 0 5px; margin-left: 6px; color: var(--soft); background: var(--bg); }
+  .why { margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
+  input[type=text], textarea { width: 100%; font: inherit; color: var(--ink); background: var(--bg);
+        border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; }
+  textarea { height: 150px; font: 12px ui-monospace, Menlo, monospace; }
+  .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; }
+  .link { background: none; border: none; color: var(--soft); padding: 4px 0; flex: 0 0 auto; min-width: 0; text-decoration: underline; }
+  details { margin: 0 0 14px; }
+  details pre { white-space: pre-wrap; font: 14px/1.5 inherit; color: var(--soft); margin: 8px 0 0; }
+  .err { color: var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <header><div class="bar"><i id="bar"></i></div><div class="count" id="count"></div></header>
+  <div id="app"></div>
+</main>
+<script>
+const CHECK = /*CHECK*/{"id": "demo", "lang": "en", "brief": "", "post": "", "items": []}/*END*/;
+const T = {
+  zh: {
+    title: "帮忙看几条回复", intro1: "下面是一个 AI 角色的回复。请凭第一感觉判断，不用想太久，没有标准答案。",
+    intro2: (p, s, m) => `一共 ${p + s} 题` + (p ? `：${p} 题二选一` : "") + (p && s ? "，" : p ? "" : "：") + (s ? `${s} 题单条判断` : "") + `，大约 ${m} 分钟。中途关掉页面，再打开会接着做。`,
+    start: "开始", brief: "这个角色是谁（点开看）",
+    pairQ: "同一条消息的两种回复，哪个更像真人会回的？", singleQ: "这条回复像不像真人会回的？",
+    left: "A 更像", right: "B 更像", same: "差不多", pass: "像", fail: "不像",
+    why: "哪里不像？（可以不选，直接下一题）", note: "想补一句的话写在这里（可不填）", next: "下一题", back: "上一题",
+    reasons: {formal: "太书面", service: "像客服", long: "太长", eager: "太热情", formula: "套路、重复", ooc: "不像这个角色", off: "答非所问", fake: "装出来的口语"},
+    block: "接下来换一种：每次只看一条回复，判断像不像真人。", blockGo: "继续",
+    done: "做完了，谢谢", saved: "结果已经保存，可以关掉这个页面了。", saving: "正在保存…",
+    saveFail: "没能自动保存。请点下面的按钮下载结果文件，或者把文本框里的内容整段复制给让你做这个测试的人。",
+    download: "下载结果文件", copy: "复制结果", copied: "已复制", handoff: "把下载的文件（或复制的内容）交给让你做这个测试的人或 AI 助手。",
+    them: "对方", empty: "没有题目。"
+  },
+  en: {
+    title: "A few replies to look at", intro1: "These are replies from an AI character. Go with your first impression; there are no right answers.",
+    intro2: (p, s, m) => `${p + s} questions` + (p ? `: ${p} where you pick between two` : "") + (p && s ? ", " : p ? "" : ": ") + (s ? `${s} where you judge one reply` : "") + `. About ${m} minutes. If you close the page it picks up where you left off.`,
+    start: "Start", brief: "Who the character is (click to open)",
+    pairQ: "Two replies to the same message. Which one reads more like a real person wrote it?", singleQ: "Does this reply read like a real person wrote it?",
+    left: "A", right: "B", same: "About the same", pass: "Yes", fail: "No",
+    why: "What gives it away? (optional, you can go straight on)", note: "Anything to add (optional)", next: "Next", back: "Back",
+    reasons: {formal: "too written", service: "customer service", long: "too long", eager: "too eager", formula: "formula, repeats", ooc: "not this character", off: "misses the point", fake: "forced slang"},
+    block: "Next, a different kind: one reply at a time. Does it read like a real person?", blockGo: "Continue",
+    done: "Done, thank you", saved: "Your answers are saved. You can close this page.", saving: "Saving…",
+    saveFail: "Could not save automatically. Download the results file below, or copy the text in the box and send it to whoever asked you to do this.",
+    download: "Download results file", copy: "Copy results", copied: "Copied", handoff: "Give the downloaded file (or the copied text) to the person or assistant who asked you to do this.",
+    them: "them", empty: "No questions."
+  }
+};
+const L = T[CHECK.lang] || T.en;
+const KEY = "persona-check:" + CHECK.id;
+const items = CHECK.items;
+const pairs = items.filter(x => x.kind === "pair").length, singles = items.length - pairs;
+let state = {at: -1, answers: {}, seenBlock: false};
+try { const s = JSON.parse(localStorage.getItem(KEY) || "null"); if (s && s.answers) state = s; } catch (e) {}
+let shownAt = Date.now(), pending = null;
+const $ = (h) => { const d = document.createElement("div"); d.innerHTML = h; return d.firstElementChild; };
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+const app = document.getElementById("app");
+
+function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {} }
+function post(path, body) {
+  if (!CHECK.post) return Promise.resolve(false);
+  return fetch(CHECK.post.replace("{path}", path), {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})
+    .then(r => r.ok).catch(() => false);
+}
+function chat(turns, replies) {
+  let h = '<div class="chat">';
+  turns.forEach((t, k) => { h += `<div class="b them">${esc(t)}</div>`; if (replies[k] !== undefined) h += `<div class="b me">${esc(replies[k])}</div>`; });
+  return h + "</div>";
+}
+function progress() {
+  const n = Object.keys(state.answers).length;
+  document.getElementById("bar").style.width = (items.length ? 100 * n / items.length : 0) + "%";
+  document.getElementById("count").textContent = state.at >= 0 ? `${Math.min(state.at + 1, items.length)} / ${items.length}` : "";
+}
+function brief() { return CHECK.brief ? `<details><summary class="soft">${L.brief}</summary><pre>${esc(CHECK.brief)}</pre></details>` : ""; }
+
+function intro() {
+  app.replaceChildren($(`<div class="card"><h1>${L.title}</h1><p>${L.intro1}</p><p class="soft">${L.intro2(pairs, singles, Math.max(1, Math.round((pairs * 12 + singles * 9) / 60)))}</p>
+    ${brief()}<div class="actions"><button class="primary" id="go">${L.start}<kbd>Enter</kbd></button></div></div>`));
+  document.getElementById("go").onclick = () => { state.at = firstOpen(); save(); render(); };
+  pending = {enter: () => document.getElementById("go").click()};
+}
+function firstOpen() { const k = items.findIndex(x => !state.answers[x.id]); return k < 0 ? items.length : k; }
+
+function record(it, choice, extra) {
+  const a = Object.assign({id: it.id, choice: choice, ms: Date.now() - shownAt}, extra || {});
+  state.answers[it.id] = a; save(); post("answer", a);
+}
+function go(k) { state.at = k; save(); render(); }
+
+function render() {
+  progress();
+  if (!items.length) { app.replaceChildren($(`<div class="card"><p>${L.empty}</p></div>`)); return; }
+  if (state.at < 0) return intro();
+  if (state.at >= items.length) return finish();
+  const it = items[state.at], prev = state.answers[it.id];
+  if (it.kind === "single" && pairs && !state.seenBlock && state.at === pairs) {
+    app.replaceChildren($(`<div class="card"><p>${L.block}</p><div class="actions"><button class="primary" id="go">${L.blockGo}<kbd>Enter</kbd></button></div></div>`));
+    document.getElementById("go").onclick = () => { state.seenBlock = true; save(); render(); };
+    pending = {enter: () => document.getElementById("go").click()};
+    return;
+  }
+  shownAt = Date.now();
+  const back = state.at > 0 ? `<button class="link" id="back">← ${L.back}<kbd>Z</kbd></button>` : "<span></span>";
+  if (it.kind === "pair") {
+    app.replaceChildren($(`<div class="card">${brief()}<h2>${L.pairQ}</h2>
+      <div class="pair"><div class="side ${prev && prev.choice === "left" ? "pick" : ""}"><div class="tag">A</div>${chat(it.turns, it.left)}</div>
+      <div class="side ${prev && prev.choice === "right" ? "pick" : ""}"><div class="tag">B</div>${chat(it.turns, it.right)}</div></div>
+      <div class="actions main"><button id="l" class="${prev && prev.choice === "left" ? "on" : ""}">${L.left}<kbd>1</kbd></button>
+      <button id="s" class="${prev && prev.choice === "same" ? "on" : ""}">${L.same}<kbd>0</kbd></button>
+      <button id="r" class="${prev && prev.choice === "right" ? "on" : ""}">${L.right}<kbd>2</kbd></button></div>
+      <div class="why"><input type="text" id="note" placeholder="${L.note}" value="${esc(prev && prev.note || "")}"></div>
+      <div class="foot">${back}<span></span></div></div>`));
+    const pick = (c) => { record(it, c, {note: document.getElementById("note").value.trim()}); go(state.at + 1); };
+    document.getElementById("l").onclick = () => pick("left");
+    document.getElementById("r").onclick = () => pick("right");
+    document.getElementById("s").onclick = () => pick("same");
+    pending = {"1": () => pick("left"), "2": () => pick("right"), "0": () => pick("same"), ArrowLeft: () => pick("left"), ArrowRight: () => pick("right"), ArrowDown: () => pick("same")};
+  } else {
+    const chosen = new Set(prev && prev.reasons || []);
+    app.replaceChildren($(`<div class="card">${brief()}<h2>${L.singleQ}</h2>${chat(it.turns, it.replies)}
+      <div class="actions main"><button id="p" class="${prev && prev.choice === "pass" ? "on" : ""}">${L.pass}<kbd>1</kbd></button>
+      <button id="f" class="${prev && prev.choice === "fail" ? "on" : ""}">${L.fail}<kbd>2</kbd></button></div>
+      <div class="why" id="why" ${prev && prev.choice === "fail" ? "" : "hidden"}><div class="soft">${L.why}</div>
+      <div class="chips">${Object.keys(L.reasons).map(k => `<button class="small ${chosen.has(k) ? "on" : ""}" data-r="${k}">${L.reasons[k]}</button>`).join("")}</div>
+      <input type="text" id="note" placeholder="${L.note}" value="${esc(prev && prev.note || "")}">
+      <div class="actions"><button class="primary" id="n">${L.next}<kbd>Enter</kbd></button></div></div>
+      <div class="foot">${back}<span></span></div></div>`));
+    const done = () => { record(it, "fail", {reasons: [...chosen], note: document.getElementById("note").value.trim()}); go(state.at + 1); };
+    document.getElementById("p").onclick = () => { record(it, "pass"); go(state.at + 1); };
+    const fail = () => { document.getElementById("why").hidden = false; document.getElementById("f").classList.add("on"); document.getElementById("p").classList.remove("on");
+                         record(it, "fail", {reasons: [...chosen], note: document.getElementById("note").value.trim()}); pending.enter = done; };
+    document.getElementById("f").onclick = fail;
+    document.getElementById("n").onclick = done;
+    app.querySelectorAll("[data-r]").forEach(b => b.onclick = () => { const k = b.dataset.r; chosen.has(k) ? chosen.delete(k) : chosen.add(k); b.classList.toggle("on"); });
+    pending = {"1": () => document.getElementById("p").click(), "2": fail, ArrowLeft: () => document.getElementById("p").click(), ArrowRight: fail};
+    if (prev && prev.choice === "fail") pending.enter = done;
+  }
+  const b = document.getElementById("back");
+  if (b) b.onclick = () => go(state.at - 1);
+  pending.z = () => { if (state.at > 0) go(state.at - 1); };
+}
+
+function finish() {
+  progress();
+  const out = {check: CHECK.id, finished: new Date().toISOString(), answers: items.map(x => state.answers[x.id]).filter(Boolean)};
+  const text = JSON.stringify(out);
+  const manual = `<p id="msg" class="soft"></p><div class="actions"><button id="dl">${L.download}</button><button id="cp">${L.copy}</button></div>
+    <p class="soft" style="margin-top:12px">${L.handoff}</p><textarea readonly id="txt"></textarea>`;
+  app.replaceChildren($(`<div class="card"><h1>${L.done}</h1><div id="tail">${CHECK.post ? `<p class="soft">${L.saving}</p>` : manual}</div>
+    <div class="foot"><button class="link" id="back">← ${L.back}</button><span></span></div></div>`));
+  const wire = () => {
+    document.getElementById("txt").value = text;
+    document.getElementById("dl").onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([text], {type: "application/json"}));
+      a.download = `persona-check-${CHECK.id}.json`; a.click(); };
+    document.getElementById("cp").onclick = () => { document.getElementById("txt").select(); (navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject()).catch(() => document.execCommand("copy"));
+      document.getElementById("cp").textContent = L.copied; };
+  };
+  if (CHECK.post) post("done", out).then(ok => { const t = document.getElementById("tail"); if (!t) return;
+    if (ok) { t.innerHTML = `<p>${L.saved}</p>`; const b = document.getElementById("back"); if (b) b.remove(); } else { t.innerHTML = manual; document.getElementById("msg").textContent = L.saveFail; document.getElementById("msg").className = "err"; wire(); } });
+  else wire();
+  document.getElementById("back").onclick = () => go(items.length - 1);
+  pending = {};
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey || !pending) return;
+  const typing = e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA";
+  if (e.key === "Enter" && pending.enter) { e.preventDefault(); pending.enter(); return; }
+  if (typing) return;
+  const f = pending[e.key] || pending[e.key.toLowerCase()];
+  if (f) { e.preventDefault(); f(); }
+});
+render();
+</script>
+</body>
+</html>

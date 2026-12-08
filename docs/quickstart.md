@@ -18,6 +18,7 @@
 
 | 字段 | 填什么 |
 | --- | --- |
+| 出样本接口格式 | 默认 `OpenAI 兼容`（`/chat/completions`）。用 Claude 或只提供 `/messages` 的网关时选 `Anthropic 兼容`，此时**必须**另填审稿地址 |
 | API 地址 | 兼容 OpenAI 的接口，如 `https://api.deepseek.com/v1`。只接受 https；本机地址才允许 http |
 | 出样本模型 | 你平时让她说话用的那个模型 |
 | API Key | 只存在本机插件数据目录里（`settings.json`）。POSIX 上权限 600；Windows 上 `chmod` 不生效，靠目录的 NTFS 权限。不会上传 |

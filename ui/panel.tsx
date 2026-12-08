@@ -46,6 +46,7 @@ type PersonaState = {
 
 type SettingsState = {
   base_url?: string
+  backend?: string
   model?: string
   reviewer_model?: string
   reviewer_base_url?: string
@@ -85,6 +86,7 @@ type StudioState = {
   run?: RunState
   scores?: Record<string, any>
   hints?: Hint[]
+  sample_lint?: { flags?: string[]; moves?: Array<{ move?: string; share?: number }>; samples?: number }
   history?: Array<{ round?: string; human_pass?: number; persona_pass?: number; samples?: number; review_mode?: string }>
   resume?: { blocked?: boolean; reason?: string }
   workdir?: string
@@ -118,6 +120,9 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
   const run = safe.run || {}
   const scores = safe.scores || {}
   const hints = Array.isArray(safe.hints) ? safe.hints : []
+  const sampleLint = safe.sample_lint || {}
+  const lintFlags = Array.isArray(sampleLint.flags) ? sampleLint.flags : []
+  const lintMoves = Array.isArray(sampleLint.moves) ? sampleLint.moves : []
   const history = Array.isArray(safe.history) ? safe.history : []
   const checks = Array.isArray(persona.checks) ? persona.checks : []
   const logTail = Array.isArray(run.log_tail) ? run.log_tail : []
@@ -169,6 +174,9 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
   const reviewerHost = hostOf(reviewerBase)
   const crossVendor = Boolean(reviewerHost && samplingHost && reviewerHost !== samplingHost)
   const reviewerKeyMissing = crossVendor && !settings.reviewer_key_set && !reviewerKey.trim()
+  // 出样本走 Anthropic 格式时，审稿仍在同一个地址上会 400：界面上先说清楚
+  const backendMode = settings.backend || "openai"
+  const backendNeedsReviewer = backendMode === "anthropic" && !reviewerBase.trim()
   const humanOnly = settings.review_mode === "human-only"
   // 成绩要按「跑这一轮时」的模式来看：事后补了 brief 不会让旧成绩变可信
   const roundHumanOnly = scores.review_mode === "human-only"
@@ -274,10 +282,22 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
 
         <Card title={t("panel.model.title")}>
           <Stack>
+            <Field label={t("panel.model.backend")}>
+              <select
+                value={backendMode}
+                disabled={busy}
+                style={{ width: "100%", padding: "6px 8px" }}
+                onChange={(event: any) => call("save_settings", { backend: event?.target?.value ?? "openai" })}
+              >
+                <option value="openai">{t("panel.model.backendOpenai")}</option>
+                <option value="anthropic">{t("panel.model.backendAnthropic")}</option>
+              </select>
+            </Field>
+            {backendNeedsReviewer ? <Warning>{t("panel.model.backendNeedsReviewer")}</Warning> : null}
             <Field label={t("panel.model.baseUrl")}>
               <Input
                 value={baseUrl}
-                placeholder="https://api.deepseek.com/v1"
+                placeholder={backendMode === "anthropic" ? "https://api.anthropic.com/v1" : "https://api.deepseek.com/v1"}
                 onChange={(event: any) => setBaseUrl(event?.target?.value ?? event ?? "")}
               />
             </Field>
@@ -464,6 +484,27 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
           )}
         </Card>
       </Grid>
+
+      <Card title={t("panel.lint.title")}>
+        {lintFlags.length === 0 && lintMoves.length === 0 ? (
+          <EmptyState title={t("panel.lint.empty")} description={t("panel.lint.emptyBody")} />
+        ) : (
+          <Stack>
+            <Text>{t("panel.lint.tip", { n: sampleLint.samples ?? 0 })}</Text>
+            {lintFlags.map((flag) => (
+              <Alert key={flag} tone="info">
+                {flag}
+              </Alert>
+            ))}
+            {lintMoves.length > 0 ? (
+              <Text>
+                {t("panel.lint.moves")}{" "}
+                {lintMoves.map((move) => `${move.move} ${pct(move.share)}`).join(" · ")}
+              </Text>
+            ) : null}
+          </Stack>
+        )}
+      </Card>
 
       <Card title={t("panel.history.title")}>
         {history.length === 0 ? (

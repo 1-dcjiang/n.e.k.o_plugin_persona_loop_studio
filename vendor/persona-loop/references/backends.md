@@ -42,13 +42,32 @@ Useful flags:
   testing and it comes back when the bot goes live.
 - `--max-tokens 400`: match production; a low cap can truncate replies mid-sentence.
 - `--extra-body '{"thinking":{"type":"disabled"}}'`: anything else the provider needs (not
-  `messages`, `model`, `temperature`, `max_tokens`, `stream` or `n`, which are refused), merged
+  `messages`, `model`, `system`, `temperature`, `max_tokens`, `stream` or `n`, which are refused), merged
   into the request. Reasoning output wrapped in `<think>` tags is removed from replies automatically.
 - `--concurrency 6`: lower it if the provider rate-limits (HTTP 429 is retried with backoff).
 - `--wrap wrapper.txt`: a template for the user message with `{message}` where the scenario goes.
   If the production bot sends "@someone 在你的帖子下说：…（当前时间 21:40）", reproduce that here;
   the wrapper changes behaviour as much as the persona does.
+- `--vary notes.txt`: one line of the file is added after the persona for each scenario (the same
+  line on a rerun). If the production bot adds something at request time, her mood or what she is
+  doing, reproduce it here, or the samples will be less varied than the live bot and the patches
+  will chase a problem production does not have.
 - `--limit 5`: smoke test.
+
+## Anthropic-compatible endpoint
+
+For Claude models called directly, and for gateways that serve Claude only in this format. Add
+`--backend anthropic`; the same three variables apply, and the flags above work the same way.
+
+```bash
+export PERSONA_BASE_URL=https://api.anthropic.com/v1   # the script appends /messages
+export PERSONA_MODEL=your-model-name
+python3 scripts/gen_samples.py --backend anthropic --persona persona.md --scenarios r1/scenarios.jsonl --out r1/samples.jsonl
+```
+
+The persona goes in the request's `system` field and the key in the `x-api-key` header. Thinking
+blocks in the answer are dropped; only the text is kept. A reply cut off by `--max-tokens` counts
+as a failure and is not saved, so raise the cap if that happens.
 
 ## Any command
 

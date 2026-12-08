@@ -137,9 +137,59 @@ class ChildEnv(Harness):
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertEqual(env["PERSONA_BASE_URL"], "https://api.example.com/v1")
 
-    def test_generation_always_uses_openai_backend(self):
+    def test_generation_backend_comes_from_settings(self):
+        """0.2.0：上游支持 --backend anthropic 后，这里不能再写死。默认仍是 openai。"""
+        self.assertEqual(studio.DEFAULT_SETTINGS["backend"], "openai")
         src = (ROOT / "__init__.py").read_text(encoding="utf-8")
-        self.assertIn('"--backend", "openai"', src)
+        self.assertIn('"--backend", str(st.get("backend") or "openai")', src)
+
+
+class BackendSelection(Harness):
+    """上游 0f0acf5 加了 Anthropic 后端：出样本换了接口格式，审稿还在原地会 400。"""
+
+    def test_rejects_anthropic_without_reviewer_url(self):
+        asyncio.run(self.plugin.save_settings(
+            base_url="https://api.anthropic.com/v1", model="claude-x", api_key="sk-a", backend="anthropic"))
+        with self.assertRaises(RuntimeError) as ctx:
+            self.plugin._preflight(self.plugin._effective_settings())
+        self.assertIn("审稿地址", str(ctx.exception))
+
+    def test_allows_anthropic_with_separate_reviewer(self):
+        asyncio.run(self.plugin.save_settings(
+            base_url="https://api.anthropic.com/v1", model="claude-x", api_key="sk-a", backend="anthropic",
+            reviewer_base_url="https://api.moonshot.cn/v1", reviewer_api_key="sk-r", reviewer_model="kimi"))
+        self.plugin._preflight(self.plugin._effective_settings())  # 不抛就是过
+
+    def test_rejects_unknown_backend(self):
+        res = asyncio.run(self.plugin.save_settings(backend="gemini"))
+        self.assertIsInstance(res, studio.Err)
+        self.assertEqual(self.plugin._settings()["backend"], "openai")
+
+    def test_resume_blocks_when_backend_changed(self):
+        r1 = self.make_round("r1", samples=True)
+        (r1 / "run_meta.json").write_text(
+            json.dumps({"persona_sha": self.plugin._sha(self.plugin._persona()), "model": "m1", "backend": "openai"},
+                       ensure_ascii=False), encoding="utf-8")
+        reason = self.plugin._resume_block(r1, {"model": "m1", "backend": "anthropic"})
+        self.assertIn("接口格式", reason)
+
+    def test_snapshot_exposes_backend_and_sample_counts(self):
+        asyncio.run(self.plugin.save_settings(backend="anthropic"))
+        r1 = self.make_round("r1", samples=True)
+        (r1 / "lint.json").write_text(json.dumps({
+            "samples": 40,
+            "flags": ["31% of replies open with 「哈哈」", ""],
+            "moves": [{"move": "asks-why", "share": 0.21}, {"move": "", "share": 0.1}, "junk"],
+        }, ensure_ascii=False), encoding="utf-8")
+        snap = self.plugin._snapshot()
+        self.assertEqual(snap["settings"]["backend"], "anthropic")
+        self.assertEqual(snap["sample_lint"]["samples"], 40)
+        self.assertEqual(snap["sample_lint"]["flags"], ["31% of replies open with 「哈哈」"])
+        self.assertEqual(snap["sample_lint"]["moves"], [{"move": "asks-why", "share": 0.21}])
+
+    def test_snapshot_tolerates_missing_lint(self):
+        self.make_round("r1", samples=True)
+        self.assertEqual(self.plugin._snapshot()["sample_lint"], {})
 
 
 class MergeInvocation(unittest.TestCase):
@@ -163,6 +213,7 @@ class PipelineRun(Harness):
         asyncio.run(self.plugin.save_settings(
             base_url="https://api.deepseek.com/v1", model="m1", api_key="sk-panel"))
         self.split_calls: list[list[str]] = []
+        self.gen_args: list[str] = []
         self.fail_at = ""
 
         async def fake_script(name, args, stage, done, cwd):
@@ -170,6 +221,7 @@ class PipelineRun(Harness):
             if name == "make_scenarios.py":
                 (rdir / "scenarios.jsonl").write_text('{"id": "s001"}\n', encoding="utf-8")
             elif name == "gen_samples.py":
+                self.gen_args.extend(list(args))
                 (rdir / "samples.jsonl").write_text('{"id": "c001", "reply": "行吧。"}\n', encoding="utf-8")
             elif name == "lint_samples.py":
                 (rdir / "lint.json").write_text("{}", encoding="utf-8")
@@ -284,6 +336,15 @@ class PipelineRun(Harness):
         st = self.plugin._effective_settings()
         st["reviewer_model"] = "another-model"
         self.assertEqual(self.plugin._resume_block(rdir, st), "")
+
+    def test_anthropic_backend_reaches_gen_samples(self):
+        """出样本的接口格式要真的传到上游脚本，并按轮次记进 run_meta（续跑校验靠它）。"""
+        asyncio.run(self.plugin.save_settings(
+            backend="anthropic", reviewer_base_url="https://api.moonshot.cn/v1", reviewer_api_key="sk-r"))
+        rdir = self.go()
+        self.assertEqual(self.plugin._run["status"], "done")
+        self.assertEqual(self.gen_args[self.gen_args.index("--backend") + 1], "anthropic")
+        self.assertEqual(self.meta(rdir)["backend"], "anthropic")
 
     def test_partial_verdict_file_is_judged_again(self):
         """B2：判词文件存在但 id 对不上（写到一半被杀），不能当成完整判词跳过。"""

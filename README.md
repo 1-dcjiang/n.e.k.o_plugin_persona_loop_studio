@@ -32,6 +32,25 @@
 - **病根与处方**：26 个标签每个都对应「表现 / 该动人设哪一句 / 常见根因」，不是给个分数就完事。
 - **防刷分**：场景有 lock 文件，用过的不会再抽；改完人设换新场景复测。
 
+### 0.2.0 跟上了上游的三次改进
+
+上游 `Eas00000n/persona-loop` 在 2026-12-07 又推了三个提交，这一版把 `vendor` 快照从 `1707689` 整目录换到 `9446167`（21 个文件，逐 blob 校验 0 处不一致）：
+
+- `0f0acf5` 出样本支持 Anthropic 格式
+- `8cb5a49` 统计「重复动作」：同一种招换不同措辞也算重复，更新 rubric 与人设模板
+- `9446167` 真人盲测：`scripts/human_check.py` + `assets/human-check.html`（把两版回复打乱放人面前，盲选哪边更像人）
+
+面板上能看到的变化：
+
+1. **出样本接口格式可选**（模型卡片第一项）：`openai` 走 `/chat/completions`，`anthropic` 走 `/messages`（Claude 与转发它的网关）。选 `anthropic` 时必须单独填审稿地址——审稿只发 OpenAI 格式的请求，打过去只会 400，所以开跑前就拦下。
+2. **新增「本轮机械统计」卡片**：把 `lint_samples.py` 的 `flags` 和新的 `moves`（`asks-why` / `either-or` / `bounce-back` / `invite-more` / `soothe` / `steps` / `echo`）摊在面板上。以前这些只写进 `rN/lint.json`，没人会去看。
+3. **续跑记录接口格式**：`run_meta.json` 多一个 `backend`，换了格式再续跑会被拦下（同一模型名在两种接口格式下不一定是同一个东西），提示「放弃旧轮重开」。
+
+还没接进面板的上游能力（脚本都随包，可以直接在 `vendor/persona-loop/` 下用）：
+
+- `scripts/human_check.py`：真人盲测（`serve` / `make` / `score`）。面板里起本地服务、收答案、算一致性是下一版的事，这一版没有入口。
+- `gen_samples.py --vary / --vary-seed`：在请求时追加说明以复刻线上包装。面板暂不传。
+
 ### 0.1.4 修掉的事
 
 1. **补 brief 不再逼你丢掉已出的样本**（0.1.3 引入的体验回归）：brief 只影响审稿。现在只有「这一轮已经出过判词」时才拦；一份判词都没有时直接按新 brief 放行，整轮记为 `briefed`，样本与批次都复用。换审稿模型同理。
@@ -111,8 +130,8 @@ persona_loop_studio/
 
 评测流程不是本插件发明的。`vendor/persona-loop/` 是 [persona-loop](https://github.com/Eas00000n/persona-loop) 的**未修改副本**，作者 **Eas0n**（GitHub [@Eas00000n](https://github.com/Eas00000n)，X [@Remake___](https://x.com/Remake___))，MIT 许可。
 
-- 快照提交：`1707689`（2026-12-07）；16 个文件逐一对过 git blob，与上游完全一致，`.gitattributes` 里 `vendor/** -text` 保证行尾不被本仓库改写。
-- 来源、验证命令、未收录的 `docs/` 与 `examples/`、以及「上游之后又改了什么」，都写在 [`vendor/persona-loop/UPSTREAM.md`](./vendor/persona-loop/UPSTREAM.md)。
+- 快照提交：`9446167`（2026-12-07 22:03）；21 个文件逐一对过 git blob，与上游完全一致，`.gitattributes` 里 `vendor/** -text` 保证行尾不被本仓库改写。
+- 来源、验证命令、未收录的 `docs/`、`examples/`、`tests/`、`SKILL.md`，以及「上游之后又改了什么」，都写在 [`vendor/persona-loop/UPSTREAM.md`](./vendor/persona-loop/UPSTREAM.md)。
 - 上游的 `LICENSE` 原样保留在 `vendor/persona-loop/LICENSE`（Copyright (c) 2026 Eas0n），没有被改写或替换。
 
 分工：本插件只做编排与呈现——调脚本、排队、续跑、聚合标签、给处方、渲染面板。评分口径、判定 rubric、判词格式全部来自上游脚本，没有改写、也没有重新授权；上游作者对这部分代码保留著作权，本插件使用这些代码不代表上游为本插件背书。
@@ -131,7 +150,7 @@ persona_loop_studio/
 测试：
 
 ```bash
-python -m unittest discover -s tests -t .   # 63 个单测，不联网（Key 隔离、URL 策略、prompt 契约、面板契约、轮次规划/续跑守卫、续跑计费与 review_mode、判词原子写入、子进程环境、i18n 扁平键）
+python -m unittest discover -s tests -t .   # 74 个单测，不联网（Key 隔离、URL 策略、prompt 契约、面板契约、轮次规划/续跑守卫、续跑计费与 review_mode、判词原子写入、子进程环境、接口格式、vendor 快照与 CLI 参数、i18n 扁平键）
 python -m tests.smoke_pipeline               # 整链路烟测，不联网，含最终验收分支
 ```
 
@@ -142,7 +161,7 @@ python -m tests.smoke_pipeline               # 整链路烟测，不联网，含
 ```bash
 neko-plugin check . --release     # 发版前自检：清单、权限、仓库整洁度
 git push                          # 推 tag 之前先让 verify.yml 跑绿
-git tag v0.1.4 && git push origin v0.1.4   # release.yml 构建 .neko-plugin 并建 Release
+git tag v0.2.0 && git push origin v0.2.0   # release.yml 构建 .neko-plugin 并建 Release
 ```
 
 Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main`
@@ -154,6 +173,9 @@ Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-mar
 - **谁看到了什么**：人设全文会发给你填的**出样本**厂商（它就是她的系统提示词）；brief 和她的回复会发给**审稿**厂商。插件不做别的上传，但你选的那两家会看到这些内容。
 - **手动改 `plugin.toml` 的默认值只对没被面板保存过的键生效**：第一次点「保存设置」会把当时全部默认值写进 `settings.json`，此后这些键由面板接管。
 - **审稿人不是人**：它的一致性靠二次意见估计，不保证绝对准确。分数绝对值意义有限，趋势和标签分布才是重点。
+- **「本轮机械统计」是上游脚本的英文原文**：`lint_samples.py` 的 `flags` 直接显示，没有翻译；改它等于改上游口径。
+- **真人盲测没有面板入口**：上游 `scripts/human_check.py` 随包，但要自己在 `vendor/persona-loop/` 下用 `serve` / `make` / `score`；面板里起服务、收答案、算一致性留给下一版。
+- **走 Anthropic 格式时审稿必须另填地址**：审稿只发 OpenAI 兼容的 `/chat/completions`，同一个 Anthropic 地址会 400，预检直接拦下。
 - **没有 brief 时 persona 指标不可信**：面板会标成「未判定」，历史里也按轮次标注当时有没有 brief。
 - **自定义场景（`--custom / --fresh`）没有面板入口**：要按角色补场景，得直接改上游脚本调用，或在 `scenarios.lock.json` 里加。
 - **最终验收没有面板按钮**：`run_round(final=true)` 只从入口调用；封存集只能跑一次，跑完请新建人设版本再继续。中途崩了可以直接再跑，会接着用同一份封存集。

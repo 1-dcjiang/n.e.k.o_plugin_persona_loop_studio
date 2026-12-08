@@ -60,6 +60,8 @@ _KEEP = ""
 
 DEFAULT_SETTINGS = {
     "python": "",
+    # 出样本的接口格式：openai / anthropic（上游 0f0acf5 起支持）。审稿仍走 OpenAI 兼容接口。
+    "backend": "openai",
     "base_url": "https://api.deepseek.com/v1",
     "api_key": "",
     "model": "",
@@ -267,6 +269,18 @@ class PersonaLoopStudio(NekoPluginBase):
 
         s = self._settings()
         from_env = not (s.get("api_key") or "").strip() and bool(self._api_key())
+        # 最近一轮的机械统计（lint_samples.py 的产物）：不含语义判断，只数重复。
+        # 0.2.0 起上游会多给一段 moves（同一种「招」换措辞也算重复），这里一并呈现。
+        sample_lint: dict = {}
+        if latest:
+            raw = self._read_json(latest / "lint.json", {}) or {}
+            flags = [str(x).strip() for x in (raw.get("flags") or []) if str(x).strip()][:6]
+            moves = [
+                {"move": str(m.get("move")), "share": float(m.get("share") or 0)}
+                for m in (raw.get("moves") or []) if isinstance(m, dict) and m.get("move")
+            ][:6]
+            if flags or moves:
+                sample_lint = {"flags": flags, "moves": moves, "samples": raw.get("samples") or 0}
         # 续跑会不会混用两种人设/模型：面板据此提示并提供「放弃旧轮重开」
         resume = {"blocked": False, "reason": ""}
         rounds_all = self._round_dirs()
@@ -292,6 +306,7 @@ class PersonaLoopStudio(NekoPluginBase):
             },
             "settings": {
                 "base_url": s["base_url"],
+                "backend": s.get("backend") or "openai",
                 "model": s["model"],
                 "reviewer_model": s["reviewer_model"],
                 "reviewer_base_url": s["reviewer_base_url"],
@@ -310,6 +325,7 @@ class PersonaLoopStudio(NekoPluginBase):
             "run": {**self._run, "log_tail": self._log[-40:]},
             "scores": scores,
             "hints": hints,
+            "sample_lint": sample_lint,
             "history": history,
             "resume": resume,
             "workdir": str(self._project),
@@ -361,7 +377,7 @@ class PersonaLoopStudio(NekoPluginBase):
             "PYTHONIOENCODING": "utf-8",
         })
         # 宿主环境里如果设过 PERSONA_CMD（上游 CLI 的用法），gen_samples 会悄悄切到
-        # 「执行这条命令」的 backend。我们永远走 OpenAI 兼容接口，所以把它摘掉。
+        # 「执行这条命令」的 backend。接口格式由面板的 backend 决定，所以只摘掉这个变量。
         for name in ("PERSONA_CMD", "OPENAI_API_KEY"):
             env.pop(name, None)
         return env
@@ -416,11 +432,20 @@ class PersonaLoopStudio(NekoPluginBase):
         """开跑之前把会烧钱的问题全部拦下来。"""
         if not self._persona().strip():
             raise RuntimeError("还没有人设。先粘贴一份人设再跑。")
+        if (st.get("backend") or "openai") not in ("openai", "anthropic"):
+            raise RuntimeError("出样本接口格式只能是 openai 或 anthropic。")
         if not (st.get("model") or "").strip():
             raise RuntimeError("还没填出样本用的模型名。")
         if not self._api_key():
             raise RuntimeError("还没填 API Key（面板里没有，环境变量里也没找到）。")
         check_endpoint(st.get("base_url") or "", "base_url")
+        # 出样本走 Anthropic 格式时，审稿接口不能跟着用同一个地址：审稿只发 OpenAI 格式的
+        # POST /chat/completions，打到 Anthropic 的 /messages 上会 400，钱花了、判词一条没有。
+        if (st.get("backend") or "openai") == "anthropic" and not (st.get("reviewer_base_url") or "").strip():
+            raise RuntimeError(
+                "出样本已切成 Anthropic 格式，但审稿还指向同一个地址。"
+                "审稿需要 OpenAI 兼容接口：请单独填「审稿地址」和审稿 Key（同一家转发 Anthropic 的网关也算）。"
+            )
         # 跨厂商又没有审稿 Key 时，这里会直接拒绝——而不是把 A 家的 Key 发给 B 家。
         # st 必须是 _effective_settings()：环境变量里的 Key 也要参与判断，否则预检放行、审稿 401。
         resolve_reviewer(st)
@@ -514,6 +539,11 @@ class PersonaLoopStudio(NekoPluginBase):
         if meta.get("model") and meta["model"] != (st.get("model") or ""):
             return ("上一轮用的出样本模型和现在不一样：续跑会混用两个模型。"
                     "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
+        # 同样的模型名在不同接口格式下未必是同一个东西（网关两侧的行为可以不同），
+        # 后端变了就当成换了模型处理。老轮次没有这个键时跳过。
+        if meta.get("backend") and meta["backend"] != (st.get("backend") or "openai"):
+            return ("上一轮用的接口格式和现在不一样（openai / anthropic）：续跑会把两种后端的样本混在一起。"
+                    "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
         # brief 是 persona 那一项的判据：中途改过，同一轮里就会既有按旧 brief 判过的批次、
         # 又有按新 brief 判的批次，合并出来的 persona 通过率不可信。但只有在「已经出过判词」
         # 时才值得拦——一份判词都还没有时，整轮都能按新 brief 判，没必要丢掉已出的样本。
@@ -555,6 +585,7 @@ class PersonaLoopStudio(NekoPluginBase):
                 "final": bool(final),
                 "persona_sha": self._sha(self._persona()),
                 "model": st.get("model") or "",
+                "backend": st.get("backend") or "openai",
                 "reviewer_model": (st.get("reviewer_model") or "").strip() or (st.get("model") or ""),
                 "brief_chars": len(self._brief()),
                 "started_at": meta.get("started_at") or int(time.time()),
@@ -596,8 +627,9 @@ class PersonaLoopStudio(NekoPluginBase):
 
             # 2) 出样本：部分失败时脚本自己支持续跑（已写进同一文件），重试再不行就保留现场
             gen_args = [
-                # 显式指定后端：宿主环境里若有 PERSONA_CMD，上游会悄悄切成「执行命令」
-                "--backend", "openai",
+                # 显式指定后端：宿主环境里若有 PERSONA_CMD，上游会悄悄切成「执行命令」。
+                # openai / anthropic 都来自面板设置，默认 openai（与 0.1.x 行为一致）。
+                "--backend", str(st.get("backend") or "openai"),
                 "--persona", str(work / "persona.md"),
                 "--scenarios", str(rdir / "scenarios.jsonl"),
                 "--out", str(rdir / "samples.jsonl"),
@@ -844,6 +876,7 @@ class PersonaLoopStudio(NekoPluginBase):
             "type": "object",
             "properties": {
                 "base_url": {"type": "string"},
+                "backend": {"type": "string", "enum": ["openai", "anthropic"]},
                 "api_key": {"type": "string"},
                 "model": {"type": "string"},
                 "reviewer_base_url": {"type": "string"},
@@ -856,12 +889,18 @@ class PersonaLoopStudio(NekoPluginBase):
     )
     async def save_settings(self, base_url: str = None, api_key: str = None, model: str = None,
                            reviewer_base_url: str = None, reviewer_api_key: str = None,
-                           reviewer_model: str = None, brief: str = None, **_):
+                           reviewer_model: str = None, brief: str = None, backend: str = None, **_):
         if self._task and not self._task.done():
             return Err(SdkError("正在跑一轮，等这一轮结束再改设置"))
         cur = self._settings()
         old = dict(cur)
         # 空串 = 不改（面板状态晚加载时不该把已有配置清空）；显式 "-" = 清空
+        if backend is not None:
+            b = str(backend).strip().lower()
+            if b and b not in ("openai", "anthropic"):
+                return Err(SdkError("出样本接口格式只能是 openai 或 anthropic"))
+            if b:
+                cur["backend"] = b
         for key, val in {
             "base_url": base_url, "model": model,
             "reviewer_base_url": reviewer_base_url, "reviewer_model": reviewer_model,

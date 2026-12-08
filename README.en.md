@@ -42,6 +42,36 @@ persona ──▶ static lint (free, instant)
 - **No score farming**: scenario pools are locked; used scenarios never repeat, so a re-test uses
   fresh material.
 
+### What 0.2.0 follows from upstream
+
+Upstream `Eas00000n/persona-loop` pushed three more commits on 2026-12-07. This release replaces the
+whole `vendor` snapshot from `1707689` to `9446167` (21 files, 0 blob mismatches):
+
+- `0f0acf5` sampling over the Anthropic wire format
+- `8cb5a49` counting repeated *moves*: one habit in many wordings now counts once; rubric and persona
+  template updated
+- `9446167` a blind human check — `scripts/human_check.py` plus `assets/human-check.html`
+
+What you can see in the panel:
+
+1. **Generation wire format is selectable** (first field in the models card): `openai` posts to
+   `/chat/completions`, `anthropic` to `/messages`. Choosing `anthropic` requires a separate reviewer
+   URL — review only speaks the OpenAI shape, so the same endpoint would answer 400; the preflight
+   refuses before any money is spent.
+2. **New "Mechanical counts (this round)" card**: the `flags` from `lint_samples.py` and the new
+   `moves` section (`asks-why` / `either-or` / `bounce-back` / `invite-more` / `soothe` / `steps` /
+   `echo`) are shown in the panel instead of sitting unread in `rN/lint.json`.
+3. **The wire format is recorded per round**: `run_meta.json` gains `backend`; resuming with a
+   different format is blocked (the same model name need not behave the same on both formats) with
+   *Discard and restart*.
+
+Not wired into the panel yet (the scripts ship with the plugin):
+
+- `scripts/human_check.py` — the blind human check (`serve` / `make` / `score`). Serving it, collecting
+  answers and scoring inside the panel is the next release.
+- `gen_samples.py --vary / --vary-seed` — appends a note at request time to mirror a production
+  wrapper. The panel does not pass it yet.
+
 ### What 0.1.4 fixes
 
 1. **Adding a brief no longer forces you to throw away paid samples** (a UX regression from 0.1.3).
@@ -168,19 +198,18 @@ A 120-sample round ≈ 120 generations + one review per batch + one second opini
 a couple of dollars. Start with `round_size = 40` to validate the wiring — but 40 samples can never
 pass the gate (100 scored samples by default), it only proves connectivity.
 
-## Relationship to upstream
-
 ## Relationship to upstream (credit and license)
 
 The evaluation loop is not our invention. `vendor/persona-loop/` is an **unmodified copy** of
 [persona-loop](https://github.com/Eas00000n/persona-loop) by **Eas0n**
 (GitHub [@Eas00000n](https://github.com/Eas00000n), X [@Remake___](https://x.com/Remake___)), MIT licensed.
 
-- Snapshot commit: `1707689` (2026-12-07). All 16 files were compared as git blobs against that
+- Snapshot commit: `9446167` (2026-12-07 22:03). All 21 files were compared as git blobs against that
   commit and match exactly; `.gitattributes` marks `vendor/** -text` so this repo never rewrites
   their line endings.
-- Provenance, the verification commands, what was deliberately left out (`docs/`, `examples/`) and
-  what upstream changed afterwards are in [`vendor/persona-loop/UPSTREAM.md`](./vendor/persona-loop/UPSTREAM.md).
+- Provenance, the verification commands, what was deliberately left out (`docs/`, `examples/`,
+  `tests/`, `SKILL.md`) and what upstream changed afterwards are in
+  [`vendor/persona-loop/UPSTREAM.md`](./vendor/persona-loop/UPSTREAM.md).
 - Upstream's `LICENSE` is kept verbatim at `vendor/persona-loop/LICENSE` — Copyright (c) 2026 Eas0n,
   unedited and unreplaced.
 
@@ -207,7 +236,7 @@ Local install (either):
 Tests:
 
 ```bash
-python -m unittest discover -s tests -t .   # 48 unit tests, offline (key isolation, URL policy, prompt contract, panel contract, round planning, child env, flat i18n)
+python -m unittest discover -s tests -t .   # 74 unit tests, offline (key isolation, URL policy, prompt contract, panel contract, round planning, resume guards, verdict atomicity, child env, wire format, vendor snapshot + CLI contract, flat i18n)
 python -m tests.smoke_pipeline               # full pipeline smoke test, offline, includes the final-check branch
 ```
 
@@ -218,7 +247,7 @@ templates produced by `neko-plugin setup-repo --git --github-actions` (they carr
 ```bash
 neko-plugin check . --release              # manifest, permissions, clean working tree
 git push                                   # let verify.yml go green before tagging
-git tag v0.1.4 && git push origin v0.1.4   # release.yml builds the .neko-plugin and creates the Release
+git tag v0.2.0 && git push origin v0.2.0   # release.yml builds the .neko-plugin and creates the Release
 ```
 
 The Release is built by the reusable workflow
@@ -238,6 +267,13 @@ attestation; the Market submission itself happens at <https://market.project-nek
 - **The reviewer is not a human.** Agreement is estimated with a second opinion; absolute scores
   are weak, trends and tag distribution are the signal.
 - **Without a brief the in-character rate is meaningless**: the panel marks it "not judged".
+- **The mechanical counts are shown in upstream's English**: the `flags` from `lint_samples.py` are
+  displayed verbatim, not translated — translating them would be rewriting upstream's criteria.
+- **The blind human check has no panel entry point**: upstream `scripts/human_check.py` ships with the
+  plugin, but you run `serve` / `make` / `score` yourself under `vendor/persona-loop/`. Serving it,
+  collecting answers and scoring inside the panel is planned for the next release.
+- **On the Anthropic wire format the reviewer needs its own URL**: review only speaks OpenAI's
+  `/chat/completions`, so pointing it at the Anthropic endpoint returns 400; the preflight refuses.
 - **Custom scenarios (`--custom / --fresh`) have no panel entry point**: you have to call the
   upstream script yourself, or add them to `scenarios.lock.json`.
 - **Final check** has no panel button: `run_round(final=true)` is entry-only, uses the sealed set and

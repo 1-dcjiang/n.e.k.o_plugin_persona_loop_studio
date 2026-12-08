@@ -34,7 +34,21 @@ v0 那一列不只是腻：它编了一个不存在的门牌号、答应了做�
 3. 独立的 reviewer agent 一条条盲审（他们看不到人设），只问两件事：**真人会这么说话吗？这像她吗？**
 4. 从报告里找到是人设的哪一句话惹的祸，改掉它
 5. 再跑一轮。每轮有一批从没见过的新场景，用来发现「只在调过的题上变好了」
-6. 过线、测不出进步、或者新场景不再跟着涨时停手，用一批封存到最后的场景做一次验收
+6. 跑两三轮之后，以及验收之前，**让一个真人盲测十分钟**：同一条消息的新旧两种回复，哪个更像人
+7. 过线、测不出进步、或者新场景不再跟着涨时停手，用一批封存到最后的场景做一次验收
+
+### 为什么要让人来看
+
+reviewer 是模型。模型能替人读完几百条回复、找出毛病，但它们有共同的盲区：我用同一套 reviewer 给十几个聊天模型排了「谁更像人」的名次，发出去之后，很多真在用这些模型的人说和实际感受对不上。所以方向对不对，不能只由模型说了算。
+
+现在流程里有一步是给人看的。agent 会给你一个本地网址，打开是四十道题，每题按一个键：
+
+- **二选一**（24 题）：同一条消息，这一轮的回复和早先一轮的回复，左右随机，不告诉你哪个是新的。选更像真人的那个，或者「差不多」。
+- **单条判断**（16 题）：一条回复像不像真人会回的。选「不像」时可以点一下原因（太书面、像客服、太长、套路、不像这个角色……）。
+
+做完自动出结论：新版在人眼里是不是真的更好；reviewer 判过的回复你认不认；你说不像的那些回复和原因，会排在 reviewer 的意见前面，作为下一轮改人设的依据。新版没有更好、甚至不如旧版，就退回去，并且把你的意见写进 reviewer 的评审简报。
+
+不在电脑前也行：它可以生成一个离线网页文件发给你，手机上做完把结果发回来。
 
 ## 怎么用
 
@@ -52,7 +66,7 @@ v0 那一列不只是腻：它编了一个不存在的门牌号、答应了做�
 用 persona-loop 帮我调一个人设：二十出头的女生，在 X 上回粉丝评论，嘴欠但不讨人厌，喜欢打游戏。
 ```
 
-已经有人设、只是觉得「太 AI 了」「人设不稳」也一样，把现有的人设给它就行。它会带着你走完：补全设定 → 写场景 → 生成样本 → 派 reviewer → 给你看报告和样本 → 改 → 再来。
+已经有人设、只是觉得「太 AI 了」「人设不稳」也一样，把现有的人设给它就行。它会带着你走完：补全设定 → 写场景 → 生成样本 → 派 reviewer → 给你看报告和样本 → 改 → 再来；每隔几轮请你花十分钟做一次盲测。
 
 它会用到扮演角色的那个模型的 API（任何 OpenAI 兼容接口都行，DeepSeek、OpenAI、OpenRouter、本地 Ollama），用三个环境变量给它：`PERSONA_BASE_URL`、`PERSONA_MODEL`、`PERSONA_API_KEY`。key 只放环境变量，不要贴进对话。脚本只读你指定的那一个变量（唯一的例外：请求确实发往 api.openai.com 而那个变量是空的，才会用 `OPENAI_API_KEY`），不会把它写进任何文件，也不会把一家的 key 发给另一家的接口。
 
@@ -117,7 +131,7 @@ v0 那一列不只是腻：它编了一个不存在的门牌号、答应了做�
 
 ## 不用 agent 也能跑
 
-五个脚本只依赖 Python 标准库，可以单独跑：
+六个脚本只依赖 Python 标准库，可以单独跑：
 
 ```bash
 python3 scripts/make_scenarios.py --lang zh --custom custom.txt --round 1 --out work/r1/scenarios.jsonl
@@ -128,6 +142,8 @@ python3 scripts/split_batches.py work/r1/samples.jsonl --dir work/r1/reviews --s
 python3 scripts/merge_reviews.py work/r1
 # 第 2 轮起：make_scenarios.py --round 2 --out work/r2/scenarios.jsonl（场景池和分法都在 work/scenarios.lock.json 里）
 #            merge_reviews.py work/r2 --prev work/r1/scores.json
+# 跑了两三轮之后，让人盲测：打开它打印的网址，做完自动出结论
+python3 scripts/human_check.py serve work/r3 --against work/r1
 # 最后：make_scenarios.py --round N --final --out work/final/scenarios.jsonl，其余相同
 ```
 
@@ -191,7 +207,7 @@ luna 那次的分数因此不能用。合并脚本现在会把这样的一轮判
 ## 仓库里有什么
 
 ```
-SKILL.md                  流程本身：八步，什么时候停，最后交付什么
+SKILL.md                  流程本身：九步，什么时候停，最后交付什么
 INSTALL.md                写给 agent 看的安装步骤
 scripts/
   make_scenarios.py       发场景：core 每轮不变，holdout 每轮全新、用过作废，一批封存到验收，探针一句话问五遍
@@ -199,7 +215,8 @@ scripts/
   lint_samples.py         数人数不过来的东西：同款开头、问句结尾、表情、招牌词超没超预算、回复和消息是不是同一种文字
   split_batches.py        切成每批 40 条给 reviewer，另抽一批给第二个 reviewer 复审
   merge_reviews.py        先查这一轮的数据全不全、是不是同一份人设，再合并判词出报告：区间、配对检验、reviewer 一致率、过没过线
-tests/test_scripts.py     脚本的测试（80 个，只用标准库）
+  human_check.py          给人做的盲测：生成网页（二选一和单条判断），收答案，对照 reviewer 的判词出结论
+tests/test_scripts.py     脚本的测试（93 个，只用标准库）
 agents/reviewer.md        reviewer 的工作说明
 references/
   persona-writing.md      人设怎么写才经得起模型折腾
@@ -207,8 +224,10 @@ references/
   patching.md             怎么从报告找到病根、怎么改、哪些事提示词解决不了
   scenario-design.md      场景怎么设计，holdout 怎么保持干净
   backends.md             怎么接模型
+  person-check.md         怎么把盲测送到人手里、怎么读结果、怎么用它改下一轮
 assets/
   persona-template.md     初版人设骨架
+  human-check.html        盲测网页的模板（单文件，离线可用）
   scenarios/zh.txt en.txt 通用场景库（中文 419 条、英文 374 条），17 类加探针
 docs/make_chart.py        从示例的 scores.json 画上面那张图
 docs/reading-the-numbers.md  示例运行的完整数字和读法
@@ -220,6 +239,7 @@ examples/ali-catcafe/     上面那次实测的全部文件：十轮、第 8 轮
 - 不替你决定角色是谁。设定没想清楚的地方，它会在报告里指出来问你。
 - 解决不了提示词管不到的事：同一句话每次回答太像、跨对话的记忆、危机消息的兜底。这些它会列成「运行时建议」交给你，在代码里做。
 - 不是安全评估。评审标准里有危机消息怎么判，但判的是模型，没有专业人士看过。面向真实用户上线之前，危机处理要单独做、单独验。
+- 不能代替真实受众。盲测是一两个人看四十条回复，能判断方向，判断不了细微差别，也看不出跨回复的重复。
 - 不保证涨粉，也不保证过线。它能给你的是：看清自己的角色在几百条回复里到底是什么样，每次改动有没有用，以及这个结论有多可靠。
 
 ## License

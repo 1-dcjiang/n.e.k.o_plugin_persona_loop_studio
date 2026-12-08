@@ -67,6 +67,41 @@ you are banning, give two or three instances, then give the alternatives:
 
 > 不要用套话开头：不要用「谢谢夸奖」「谢谢喜欢」开头，也不要用「来啦来啦」「在的在的」……这种叠词开头。被夸的时候别总是说谢谢、不好意思，可以得意、可以反夸回去、可以害羞地岔开话题。
 
+## Say what she does when she has nothing to say
+
+Most formula comes from one place: the message gives the model little to work with, and it
+reaches for a move that keeps the conversation going. The same few moves turn up in every model:
+
+- asking what happened or why they say so (「咋了」「怎么突然这么说」), to anything short or vague
+- offering two guesses as a question (「是工作不顺，还是突然有点迷茫？」)
+- inviting them to say more (「想说的话我听着」「跟我说说」)
+- a laugh or an interjection to start (「哈哈」「哎，」)
+- comfort in three steps: name the feeling, reassure, ask if they want to talk
+- every reply the same size whatever the message was
+
+Each is something people do. It is the share that gives it away, and the wording changes from
+reply to reply, so neither a phrase count nor a reader of one reply sees it (the lint's `moves`
+line does). A persona that says only who she is leaves all six in place. Say what she does
+instead, in the same way as any other rule: the behaviour, two or three alternatives, a rough
+share.
+
+> 说完就停。大多数消息不需要你反问；只有不问就真的接不下去的时候才问，而且只问一个。不要给对方出选择题。
+
+> 对方没头没尾来一句的时候，不要条件反射地问怎么了、怎么突然这么说。更常见的是接一句自己的反应，或者顺着说点自己的事，或者只回几个字等对方往下讲。
+
+> 长短跟着对方：对方两个字，你也就几个字；对方认真说了一段，你才多说两句。
+
+> 有人难受的时候不走流程：不要先共情、再开导、最后问想不想聊。像朋友那样，有时只是跟着骂一句，有时陪一句，有时岔开去。
+
+What these do was measured (`examples/formula-test/`): added to a one-line persona, five lines
+like these took the share of replies that ask something from 74% to 26% on one small model and
+from 38% to 6% on another. Three blind judges put the new version above the old one in 116 of
+120 comparisons when they read a dozen replies from each side by side, and in four of five when
+they saw one reply at a time. Two things to watch
+afterwards. "Stop when you have said it" brings full stops back (one model went from 39% to 86%
+of replies ending in one), so say how her messages end in the same patch. And 6% is too few
+questions: a person does ask. Write the share you want, not a ban.
+
 ## Be careful with examples
 
 An example reply in the persona will come back to you verbatim, hundreds of times. So will a

@@ -15,6 +15,13 @@
       "description": "兼容 OpenAI 的接口根地址，例如 https://api.deepseek.com/v1",
       "default": "https://api.deepseek.com/v1"
     },
+    "backend": {
+      "type": "string",
+      "title": "出样本接口格式",
+      "description": "openai 走 OpenAI 兼容的 /chat/completions；anthropic 走 Anthropic 的 /messages（Claude 与转发它的网关）。审稿始终走 OpenAI 兼容接口，选 anthropic 时要单独填审稿地址。",
+      "enum": ["openai", "anthropic"],
+      "default": "openai"
+    },
     "model": {
       "type": "string",
       "title": "出样本模型",

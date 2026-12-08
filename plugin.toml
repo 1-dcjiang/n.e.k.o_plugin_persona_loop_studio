@@ -3,7 +3,7 @@ id = "persona_loop_studio"
 name = "人设调校台"
 type = "plugin"
 passive = true
-version = "0.1.4"
+version = "0.2.0"
 entry = "plugin.plugins.persona_loop_studio:PersonaLoopStudio"
 
 description = """
@@ -62,6 +62,7 @@ persist_mode = "auto"
 # 面板里改这些值会写入 data/settings.json（面板优先），这里只是出厂默认。
 [persona_loop]
 python = ""                  # 留空 = 用宿主插件进程的解释器
+backend = "openai"           # 出样本接口格式：openai（/chat/completions）或 anthropic（/messages）
 base_url = "https://api.deepseek.com/v1"
 model = ""                   # 出样本用的模型
 reviewer_base_url = ""       # 留空 = 与 base_url 相同

@@ -341,5 +341,45 @@ def _lookup(data: dict, dotted: str):
     return node
 
 
+class VendorSnapshot(unittest.TestCase):
+    """vendor 是上游整目录替换来的：升级后要能证明「新东西真的在」且「我们调的参数没变」。"""
+
+    def setUp(self):
+        self.dir = ROOT / "vendor" / "persona-loop"
+        self.upstream = (self.dir / "UPSTREAM.md").read_text(encoding="utf-8")
+
+    def _script(self, name: str) -> str:
+        return (self.dir / "scripts" / name).read_text(encoding="utf-8")
+
+    def test_snapshot_commit_is_recorded(self):
+        self.assertIn("94461673e736f0ab9451582ff445b11cd08fe175", self.upstream)
+        self.assertNotIn("1707689b4a7ae867fc3fe399c8ad96cece42580d", self.upstream)
+
+    def test_new_upstream_files_are_vendored(self):
+        """0.2.0 跟进的三个提交带来的新文件。"""
+        for rel in ("scripts/human_check.py", "assets/human-check.html",
+                    "references/person-check.md", "README.en.md", "INSTALL.md"):
+            self.assertTrue((self.dir / rel).exists(), rel)
+
+    def test_new_upstream_capabilities_are_present(self):
+        self.assertIn('"--backend"', self._script("gen_samples.py"))
+        self.assertIn('"anthropic"', self._script("gen_samples.py"))
+        self.assertIn("MOVES = [", self._script("lint_samples.py"))
+
+    def test_cli_contract_we_call_is_unchanged(self):
+        """编排层按固定参数调这几个脚本；上游改参数名，这里先红。"""
+        for script, flags in {
+            "make_scenarios.py": ("--round", "--lock", "--out", "--lite", "--final"),
+            "gen_samples.py": ("--persona", "--scenarios", "--out", "--base-url", "--model",
+                               "--temperature", "--max-tokens", "--concurrency", "--backend"),
+            "lint_samples.py": ("--out", "--prev"),
+            "split_batches.py": ("--dir", "--size", "--audit", "--archive"),
+            "merge_reviews.py": ("--prev",),
+        }.items():
+            src = self._script(script)
+            missing = [f for f in flags if f'"{f}"' not in src]
+            self.assertEqual(missing, [], f"{script} 少了我们用的参数: {missing}")
+
+
 if __name__ == "__main__":
     unittest.main()

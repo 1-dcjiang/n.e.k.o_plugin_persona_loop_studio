@@ -25,7 +25,7 @@ SOFTWARE.
 Third-party notice
 
 vendor/persona-loop/ is an unmodified copy of https://github.com/Eas00000n/persona-loop,
-snapshot commit 1707689b4a7ae867fc3fe399c8ad96cece42580d (2026-12-07).
+snapshot commit 94461673e736f0ab9451582ff445b11cd08fe175 (2026-12-07).
 It is distributed under the MIT License, copyright (c) 2026 Eas0n
 (GitHub @Eas00000n, X @Remake___). Its original license text is kept unchanged at
 vendor/persona-loop/LICENSE, and provenance plus a per-file verification recipe is in

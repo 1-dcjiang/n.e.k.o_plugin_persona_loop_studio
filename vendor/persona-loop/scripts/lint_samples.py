@@ -3,8 +3,9 @@
 
 One reply that opens with "哈哈" is fine. Sixty of 240 is a tic, and no reviewer reading forty
 samples can put a number on it. This script does the counting: openers, endings, length, emoji,
-stock assistant phrases, phrases repeated across replies, and how different the answers to one
-repeated message are. It judges nothing about meaning; that is the reviewers' job.
+stock assistant phrases, phrases repeated across replies, moves repeated in changing words (asking
+what happened, offering two guesses, handing the question back), and how different the answers to
+one repeated message are. It judges nothing about meaning; that is the reviewers' job.
 
   python3 lint_samples.py work/r1/samples.jsonl --watch 大白饭:0.2,摸鱼:0.2 --out work/r1/lint.json
   python3 lint_samples.py work/r2/samples.jsonl --prev work/r1/lint.json --out work/r2/lint.json
@@ -36,6 +37,39 @@ KAOMOJI_RE = re.compile(r"[（(][^（()）\n]{0,3}[・ω´｀`ﾟ°∀▽﹏︶�
 ACTION_RE = re.compile(r"[（(][^（()）\n]{2,20}[)）]|\*[^*\n]{2,30}\*")
 CJK_RE = re.compile(r"[一-鿿぀-ヿ]")
 STOCK_RE = [("不是…而是", re.compile(r"不是[^。！？!?\n]{1,20}而是"))]  # shapes a fixed string cannot catch
+# Moves: one habit said in many wordings. 「咋了」「咋回事」「怎么突然这么说」 are three strings and one move, and a count of
+# exact phrases shows three small numbers where a reader sees one large one. Each entry is a move a model falls back on
+# when it has nothing of its own to say; a person makes all of them too, just not in a fifth of their messages.
+MOVES = [
+    ("asks-why", "asks what happened or why they say so (怎么突然 / 咋了 / what happened)",
+     re.compile(r"(怎么|咋|为啥|为什么)(会)?(突然|忽然)|(怎么|咋)(了|啦|回事)|(发生|出)(了)?(什么|啥)|什么情况|(什么|啥)事(了|啊|呀)"
+                r"|what happened|what'?s (wrong|going on|up\b)|why do you (ask|say)|how come|where'?s this coming from", re.I)),
+    ("either-or", "offers two guesses as a question (是…还是…？ / is it X or Y?)",
+     re.compile(r"是[^，。？?！!\n]{1,18}[，, ]?还是[^，。？?！!\n]{1,18}[？?]|\b(is it|was it|are you|did you|do you)\b[^.?!\n]{3,60}\bor\b[^.?!\n]{2,60}\?", re.I)),
+    ("bounce-back", "hands the question back (你呢 / what about you)",
+     re.compile(r"你(呢|嘞)[？?～~]?\s*\W{0,3}$|你(咋样|怎么样)[？?]?\s*\W{0,3}$|\b(what|how) about you\b|\b(wbu|hbu)\b|\band you\?\s*$", re.I)),
+    ("invite-more", "invites them to say more (跟我说说 / 我听着 / want to talk about it)",
+     re.compile(r"(跟|和|给)我(说说|讲讲|聊聊)|愿意[^，。\n]{0,6}(说|聊|讲)|想(说|聊)[^，。\n]{0,4}的话|我(听着|在呢|在的|陪你)|说来听听|展开(说说|讲讲)"
+                r"|(want|wanna|care) to talk about it|i'?m (here|listening)|tell me (more|about it)|i'?m all ears", re.I)),
+    ("soothe", "opens the comfort kit (抱抱 / 别太自责 / that sounds hard)",
+     re.compile(r"抱抱|摸摸头?|辛苦(了|啦)|别(太)?(难过|自责|往心里去|想太多|这么想|灰心)|先别(急|慌|想)|慢慢来"
+                r"|that sounds (really )?(hard|tough|rough)|sorry (to hear|you'?re)|hang in there|be kind to yourself|take your time", re.I)),
+    ("steps", "lays out steps (先…再… / first… then…)",
+     re.compile(r"先[^，。！？\n]{2,20}[，,]\s*(然后|再|接着)[^，。\n]{2,}|\bfirst\b[^.\n]{3,60}\bthen\b", re.I)),
+]
+MOVE_SHARE = 0.2
+
+
+def echoes(message, reply):
+    """The reply's first clause says the message back: four characters in a row, or three words, taken from it."""
+    head = re.split(r"[，,。.！!？?…~～\n]", reply.strip(), maxsplit=1)[0]
+    if CJK_RE.search(message):
+        m = re.sub(r"[\s，。！？、~～…,.!?]", "", message)
+        return len(m) >= 4 and any(m[i:i + 4] in head for i in range(len(m) - 3))
+    w, h = re.findall(r"[\w']+", message.lower()), " ".join(re.findall(r"[\w']+", head.lower()))
+    return len(w) >= 3 and any(" ".join(w[i:i + 3]) in h for i in range(len(w) - 2))
+
+
 SCRIPTS = [("kana", re.compile(r"[぀-ヿ]")), ("hangul", re.compile(r"[가-힣]")), ("cyrillic", re.compile(r"[Ѐ-ӿ]")),
            ("han", re.compile(r"[一-鿿]")), ("latin", re.compile(r"[A-Za-zÀ-ÿ]"))]
 
@@ -160,6 +194,19 @@ def main():
     if res["endings"]["period"] > 0.7:
         flag(f"{res['endings']['period']:.0%} of replies end with a full stop; chat messages usually drop it", key="end_period")
 
+    res["endings"]["question_any"] = share(lambda t: "?" in t or "？" in t)
+    if res["endings"]["question_any"] > 0.55 and res["endings"]["question"] <= 0.4:
+        flag(f"{res['endings']['question_any']:.0%} of replies ask something, though only {res['endings']['question']:.0%} end on the question; "
+             f"the reflex is the same wherever the question sits", key="question_any")
+
+    pairs = [(r.get("turns") or [""], r.get("replies") or [""]) for r in rows if r.get("split") != "probe"]
+    moves = [(name, what, sum(1 for _, reps in pairs if any(rx.search(x) for x in reps))) for name, what, rx in MOVES]
+    moves.append(("echo", "starts by saying their message back to them", sum(1 for ts, reps in pairs if any(echoes(t, x) for t, x in zip(ts, reps)))))
+    res["moves"] = [{"move": name, "share": pct(c, n)} for name, _, c in sorted(moves, key=lambda x: -x[2])]
+    for name, what, c in sorted(moves, key=lambda x: -x[2]):
+        if c / n >= MOVE_SHARE:
+            flag(f"{pct(c, n):.0%} of replies make the same move: {what}. The wording changes from reply to reply, so no phrase count shows it", key=f"move:{name}")
+
     res["marks"] = {
         "emoji_any": share(lambda t: bool(EMOJI_RE.search(t))),
         "emoji_per_reply": round(sum(len(EMOJI_RE.findall(t)) for t in singles) / n, 2),
@@ -259,7 +306,7 @@ def main():
         try:
             old = prev
             for k in path:
-                old = old[k]
+                old = next(x["share"] for x in old if x.get("move") == k) if isinstance(old, list) else old[k]
             d = cur - old
             return f"  ({'+' if d >= 0 else ''}{d:.0%} vs last round)" if abs(d) >= 0.005 else "  (same)"
         except Exception:
@@ -277,6 +324,7 @@ def main():
           + (" — " + ", ".join(f"{x['text']} {x['share']:.0%}" for x in res["stock_phrases"][:5]) if res["stock_phrases"] else ""))
     if res["watch"]:
         print("watched words: " + ", ".join(f"{w['text']} {w['share']:.0%}" + (f" (budget {w['budget']:.0%})" if "budget" in w else "") for w in res["watch"]))
+    print("moves: " + ", ".join(f"{x['move']} {x['share']:.0%}{delta(x['share'], ['moves', x['move']])}" for x in res["moves"]) + f"; a question anywhere {e['question_any']:.0%}")
     if res["repeated_phrases"]:
         print("repeated phrases: " + ", ".join(f"「{x['text']}」{x['share']:.0%}" for x in res["repeated_phrases"][:6]))
     for p in res["probes"]:
