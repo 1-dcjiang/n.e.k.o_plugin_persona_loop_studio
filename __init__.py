@@ -1032,6 +1032,15 @@ class PersonaLoopStudio(NekoPluginBase):
     async def poll(self, **_):
         return Ok(self._snapshot())
 
+    @staticmethod
+    def _open_path(path: str) -> None:
+        """用系统默认程序打开路径（目录或页面）。提出来是为了能在测试里替换掉。"""
+        if sys.platform.startswith("win"):
+            os.startfile(path)  # type: ignore[attr-defined]
+        else:
+            import subprocess
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+
     @ui.action(label=tr("actions.openFolder.label", default="打开运行目录"), group="run", order=40)
     @plugin_entry(
         id="open_folder",
@@ -1042,11 +1051,7 @@ class PersonaLoopStudio(NekoPluginBase):
     async def open_folder(self, **_):
         path = str(self._project)
         try:
-            if sys.platform.startswith("win"):
-                os.startfile(path)  # type: ignore[attr-defined]
-            else:
-                import subprocess
-                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+            self._open_path(path)
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"打不开目录: {exc}"))
         return Ok({"path": path})
@@ -1190,11 +1195,7 @@ class PersonaLoopStudio(NekoPluginBase):
         if not path.startswith(str(self._project.resolve())):
             return Err(SdkError("盲测页不在运行目录里，拒绝打开"))
         try:
-            if sys.platform.startswith("win"):
-                os.startfile(path)  # type: ignore[attr-defined]
-            else:
-                import subprocess
-                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+            self._open_path(path)
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"打不开盲测页: {exc}"))
         return Ok({"path": path})

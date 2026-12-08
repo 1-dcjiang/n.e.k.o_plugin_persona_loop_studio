@@ -570,9 +570,7 @@ class PersonCheck(Harness):
         r1 = self.make_round("r1", samples=True)
         hd = self._write_page(r1)
         opened = []
-        old = getattr(os, "startfile", None)
-        setattr(os, "startfile", lambda path: opened.append(path))  # noqa: B010
-        self.addCleanup(lambda: setattr(os, "startfile", old) if old else delattr(os, "startfile"))
+        self.plugin._open_path = lambda path: opened.append(path)
         res = asyncio.run(self.plugin.open_human_check())
         self.assertIsInstance(res, studio.Ok, self._err_text(res))
         self.assertEqual(opened, [str((hd / "check.html").resolve())])
@@ -585,9 +583,7 @@ class PersonCheck(Harness):
 
         self.assertEqual(self.plugin._snapshot()["human_check"]["round"], "r1")
         opened = []
-        old = getattr(os, "startfile", None)
-        setattr(os, "startfile", lambda path: opened.append(path))  # noqa: B010
-        self.addCleanup(lambda: setattr(os, "startfile", old) if old else delattr(os, "startfile"))
+        self.plugin._open_path = lambda path: opened.append(path)
         asyncio.run(self.plugin.open_human_check())
         self.assertEqual(opened, [str((hd / "check.html").resolve())])
 
