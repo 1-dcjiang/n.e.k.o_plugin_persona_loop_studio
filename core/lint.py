@@ -42,6 +42,12 @@ _CHECKS = [
 ]
 
 
+# 这几条规则是「反过来判」的：命中说明写到了（好事），没命中才是问题。
+# 其余规则相反——命中才是问题。0.1.2 里 length 混在前一类口径里，写了篇幅约束的人设
+# 反而被提示「缺少篇幅约束」，真没写的却一条提示都没有。
+_PRESENCE_ONLY = {"length"}
+
+
 def _strip_code_blocks(text: str) -> str:
     return re.sub(r"```.*?```", "", text, flags=re.S)
 
@@ -63,9 +69,16 @@ def lint_persona(text: str) -> dict:
                        "hint": "不到 200 字通常写不出「怎么说话」。补两段：说话方式、底线。", "evidence": ""})
 
     for code, level, weight, pattern, title, hint in _CHECKS:
-        matches = pattern.findall(text)
-        if not matches:
+        found = bool(pattern.search(text))
+        if code in _PRESENCE_ONLY:
+            # 没写才有问题；写了就什么都不提示
+            if not found:
+                checks.append({"code": code, "level": level, "title": title, "hint": hint,
+                               "evidence": "", "count": 0})
             continue
+        if not found:
+            continue
+        matches = pattern.findall(text)
         # 「always」类规则：命中太少不算问题（正常叙述里也会出现）
         if code in ("absolute_words", "ask_back") and len(matches) < 2:
             continue
@@ -102,8 +115,11 @@ def lint_persona(text: str) -> dict:
 
 
 def _evidence(text: str, pattern: re.Pattern, pad: int = 18) -> str:
-    m = pattern.search(_strip_code_blocks(text))
+    # 在「去掉代码块后」的正文里找，也在同一段文字里切——以前拿它算出的偏移去切原文，
+    # 人设里只要有 ``` 代码块，摘出来的证据片段就会错位。
+    plain = _strip_code_blocks(text)
+    m = pattern.search(plain)
     if not m:
         return ""
-    s, e = max(0, m.start() - pad), min(len(text), m.end() + pad)
-    return ("…" if s > 0 else "") + text[s:e].replace("\n", " ") + ("…" if e < len(text) else "")
+    s, e = max(0, m.start() - pad), min(len(plain), m.end() + pad)
+    return ("…" if s > 0 else "") + plain[s:e].replace("\n", " ") + ("…" if e < len(plain) else "")

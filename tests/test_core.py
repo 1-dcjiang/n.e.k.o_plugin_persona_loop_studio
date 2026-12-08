@@ -62,6 +62,23 @@ class Lint(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(lint_persona("")["score"], 0)
 
+    def test_length_rule_fires_only_when_constraint_missing(self):
+        """A4：0.1.2 里这条判反了——写了篇幅约束的被提示「缺少篇幅约束」。"""
+        base = (
+            "她住在老城区六楼，做夜班调音。说话短，句子经常只有半截。\n"
+            "「行吧。」\n「你这话说得像在上坟。」\n"
+            "底线：不追问对方的隐私，不承诺自己做不到的事。\n"
+        )
+        self.assertIn("length", {c["code"] for c in lint_persona(base)["checks"]})
+        with_limit = base + "字数控制在 40 以内，最多两句话。\n"
+        self.assertNotIn("length", {c["code"] for c in lint_persona(with_limit)["checks"]})
+
+    def test_evidence_offsets_stay_inside_the_text(self):
+        text = "```\n助手\n```\n你是一个乐于助人的助手，总是耐心解答。"
+        check = next(c for c in lint_persona(text)["checks"] if c["code"] == "assistant_words")
+        self.assertIn("乐于助人", check["evidence"])
+        self.assertNotIn("```", check["evidence"])
+
 
 class VerdictParsing(unittest.TestCase):
     def test_fenced_and_noisy_output(self):

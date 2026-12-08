@@ -43,6 +43,9 @@ class Harness(unittest.TestCase):
         self.plugin.data_path = lambda: Path(self.tmp.name)
         # 真实宿主的 logger 是懒加载的，第一次写日志就会去建真实日志目录，这里换掉。
         silence_logger(self.plugin)
+        # 真实宿主的 report_status 要往上抛给宿主上下文，测试里没有宿主（ctx=None），
+        # 直接记在实例上就好，不联网、不碰宿主的运行态。
+        self.plugin.report_status = lambda payload: setattr(self.plugin, "last_status", payload)
         self.work = self.plugin._project
         (self.work / "persona.md").write_text("她住在老城区六楼，做夜班调音。\n", encoding="utf-8")
 
@@ -147,6 +150,117 @@ class MergeInvocation(unittest.TestCase):
         self.assertNotIn('merge_args += ["--final"]', src)
         vendor = (ROOT / "vendor" / "persona-loop" / "scripts" / "merge_reviews.py").read_text(encoding="utf-8")
         self.assertNotIn('"--final"', vendor)
+
+
+class PipelineRun(Harness):
+    """A1/A2/A3（v0.1.2 深审）：续跑要不要重复花审稿费、审稿 Key 从哪来、review_mode 会不会被洗。
+
+    脚本与审稿都用假实现：不联网、不花钱，只验证编排层「什么时候落盘、拿哪份配置」。
+    """
+
+    def setUp(self):
+        super().setUp()
+        asyncio.run(self.plugin.save_settings(
+            base_url="https://api.deepseek.com/v1", model="m1", api_key="sk-panel"))
+        self.split_calls: list[list[str]] = []
+        self.fail_at = ""
+
+        async def fake_script(name, args, stage, done, cwd):
+            rdir = self.plugin._latest_round()
+            if name == "make_scenarios.py":
+                (rdir / "scenarios.jsonl").write_text('{"id": "s001"}\n', encoding="utf-8")
+            elif name == "gen_samples.py":
+                (rdir / "samples.jsonl").write_text('{"id": "c001", "reply": "行吧。"}\n', encoding="utf-8")
+            elif name == "lint_samples.py":
+                (rdir / "lint.json").write_text("{}", encoding="utf-8")
+            elif name == "split_batches.py":
+                self.split_calls.append(list(args))
+                (rdir / "reviews" / "batches.json").write_text(
+                    json.dumps({"batches": {"b001": ["c001"]}, "audits": {}}), encoding="utf-8")
+                (rdir / "reviews" / "b001.md").write_text("## c001\nthem: 你好\n", encoding="utf-8")
+            elif name == "merge_reviews.py":
+                (rdir / "scores.json").write_text(json.dumps({"human_pass": 1.0}), encoding="utf-8")
+            return 0
+
+        self.plugin._script = fake_script
+        self._install_review_batch()
+
+    def _install_review_batch(self, seen: dict | None = None):
+        original = studio.review_batch
+
+        def fake_batch(md, ids, rubric, cfg, brief="", should_stop=None):
+            if seen is not None:
+                seen.update(cfg)
+            if self.fail_at == "review":
+                raise RuntimeError("审稿通路被打断")
+            return ([{"id": i, "human": "pass", "persona": "pass", "tags": [], "note": ""} for i in ids], [])
+
+        studio.review_batch = fake_batch
+        self.addCleanup(setattr, studio, "review_batch", original)
+
+    def go(self) -> Path:
+        asyncio.run(self.plugin._run_round())
+        return self.plugin._latest_round()
+
+    def meta(self, rdir: Path) -> dict:
+        return json.loads((rdir / "run_meta.json").read_text(encoding="utf-8"))
+
+    def test_split_persists_samples_sha_before_review_finishes(self):
+        """A1：切完批次就落盘 sha，审稿中途失败重跑时不能走 split --archive 整轮重审。"""
+        self.fail_at = "review"
+        rdir = self.go()
+        self.assertEqual(self.plugin._run["status"], "failed")
+        self.assertTrue(self.meta(rdir).get("samples_sha"), "samples_sha 没有落盘")
+        self.assertEqual(len(self.split_calls), 1)
+
+        self.fail_at = ""
+        self.go()
+        self.assertEqual(self.plugin._run["status"], "done")
+        self.assertEqual(len(self.split_calls), 1, "重跑又切了一次批次（会把已出的判词归档重审）")
+        self.assertFalse(any("--archive" in args for args in self.split_calls))
+
+    def test_env_only_key_reaches_reviewer(self):
+        """A2：只在环境变量里填 Key，预检过了，审稿也必须带着同一个 Key，而不是 401。"""
+        asyncio.run(self.plugin.save_settings(api_key="-"))  # 面板里故意不填
+        os.environ["NEKO_PERSONA_API_KEY"] = "sk-from-env"
+        self.addCleanup(os.environ.pop, "NEKO_PERSONA_API_KEY", None)
+        seen: dict = {}
+        self._install_review_batch(seen)
+        self.go()
+        self.assertEqual(self.plugin._run["status"], "done")
+        self.assertEqual(seen.get("api_key"), "sk-from-env")
+        # 环境变量里的 Key 只在内存里，不能顺手写进 settings.json
+        self.assertEqual(self.plugin._settings()["api_key"], "")
+
+    def test_resume_keeps_original_review_mode(self):
+        """A3：开跑时没有 brief，事后补上再续跑，不能把这一轮改记成 briefed。"""
+        self.fail_at = "review"
+        rdir = self.go()
+        self.assertEqual(self.meta(rdir)["review_mode"], "human-only")
+
+        (self.work / "brief.md").write_text("她叫阿岚，夜班调音师。\n", encoding="utf-8")
+        self.fail_at = ""
+        self.go()
+        self.assertEqual(self.plugin._run["status"], "failed")
+        self.assertIn("brief", self.plugin._run["error"])
+        self.assertEqual(self.meta(rdir)["review_mode"], "human-only")
+
+    def test_blocks_resume_when_brief_changed(self):
+        (self.work / "brief.md").write_text("她叫阿岚，夜班调音师。\n", encoding="utf-8")
+        self.fail_at = "review"
+        rdir = self.go()
+        self.assertEqual(self.meta(rdir)["review_mode"], "briefed")
+
+        (self.work / "brief.md").write_text("她叫阿岚，白班，说话很短。\n", encoding="utf-8")
+        reason = self.plugin._resume_block(rdir, self.plugin._effective_settings())
+        self.assertIn("brief", reason)
+
+    def test_blocks_resume_when_reviewer_model_changed(self):
+        self.fail_at = "review"
+        rdir = self.go()
+        st = self.plugin._effective_settings()
+        st["reviewer_model"] = "another-model"
+        self.assertIn("审稿模型", self.plugin._resume_block(rdir, st))
 
 
 class SettingsPersistence(Harness):

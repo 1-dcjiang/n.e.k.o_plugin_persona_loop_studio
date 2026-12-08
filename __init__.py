@@ -180,6 +180,17 @@ class PersonaLoopStudio(NekoPluginBase):
                 return val
         return ""
 
+    def _effective_settings(self) -> dict:
+        """「这一轮实际会用」的配置：面板设置 + 环境变量里的 Key 回退。
+
+        预检、出样本、盲审必须用同一份。以前预检取的是回退后的 Key、审稿取的是面板里
+        那个空串，只在环境变量里填 Key 的人预检能过、审稿必然 401。环境变量里的 Key
+        只留在内存里，不会被写进 settings.json。
+        """
+        st = self._settings()
+        st["api_key"] = self._api_key()
+        return st
+
     # ------------------------------------------------------------------ 快照
     def _round_dirs(self) -> list[tuple[int, Path]]:
         out: list[tuple[int, Path]] = []
@@ -327,7 +338,7 @@ class PersonaLoopStudio(NekoPluginBase):
         self._push()
         self._append_log(f"[{time.strftime('%H:%M:%S')}] $ {name} {' '.join(args)}")
 
-        st = self._settings()
+        st = self._effective_settings()
         env = self._child_env(st)
 
         proc = await asyncio.create_subprocess_exec(
@@ -377,8 +388,9 @@ class PersonaLoopStudio(NekoPluginBase):
         if not self._api_key():
             raise RuntimeError("还没填 API Key（面板里没有，环境变量里也没找到）。")
         check_endpoint(st.get("base_url") or "", "base_url")
-        # 跨厂商又没有审稿 Key 时，这里会直接拒绝——而不是把 A 家的 Key 发给 B 家
-        resolve_reviewer({**st, "api_key": self._api_key()})
+        # 跨厂商又没有审稿 Key 时，这里会直接拒绝——而不是把 A 家的 Key 发给 B 家。
+        # st 必须是 _effective_settings()：环境变量里的 Key 也要参与判断，否则预检放行、审稿 401。
+        resolve_reviewer(st)
 
     def _plan_round(self, work: Path, final: bool, fresh: bool = False) -> tuple[int, Path, bool]:
         """返回 (轮次号, 目录, 是否续跑)。
@@ -456,12 +468,22 @@ class PersonaLoopStudio(NekoPluginBase):
         if meta.get("model") and meta["model"] != (st.get("model") or ""):
             return ("上一轮用的出样本模型和现在不一样：续跑会混用两个模型。"
                     "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
+        # brief 是 persona 那一项的判据：中途改过，同一轮里就会既有按 brief 判过的批次、
+        # 又有「一律 pass（不判）」的批次，合并出来的 persona 通过率不可信。
+        if "brief_sha" in meta and meta["brief_sha"] != self._sha(self._brief()):
+            return ("这一轮开始时的 brief 和现在不一样（后来补了或改了）。续跑会让同一轮里混进"
+                    "两套判据，「判过 persona」和「没判 persona」的批次被一起统计，通过率会显得可信。"
+                    "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
+        cur_reviewer = (st.get("reviewer_model") or "").strip() or (st.get("model") or "")
+        if meta.get("reviewer_model") and cur_reviewer and meta["reviewer_model"] != cur_reviewer:
+            return ("上一轮的审稿模型和现在不一样：续跑会把两套判词混在同一轮里。"
+                    "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
         return ""
 
     # ------------------------------------------------------------------ 流水线
     async def _run_round(self, final: bool = False, fresh: bool = False) -> None:
         self._cancel = False
-        st = self._settings()
+        st = self._effective_settings()
         work = self._project
         try:
             self._preflight(st)
@@ -485,10 +507,13 @@ class PersonaLoopStudio(NekoPluginBase):
                 "persona_sha": self._sha(self._persona()),
                 "model": st.get("model") or "",
                 "reviewer_model": (st.get("reviewer_model") or "").strip() or (st.get("model") or ""),
-                "review_mode": "briefed" if self._brief().strip() else "human-only",
                 "brief_chars": len(self._brief()),
                 "started_at": meta.get("started_at") or int(time.time()),
             })
+            # review_mode / brief_sha 只在这一轮第一次开跑时写：续跑时事后补了 brief，
+            # 不能把「没判 persona」的旧批次洗成「判过」，否则面板上的 persona 通过率是假的。
+            meta.setdefault("review_mode", "briefed" if self._brief().strip() else "human-only")
+            meta.setdefault("brief_sha", self._sha(self._brief()))
             self._write_json(rdir / "run_meta.json", meta)
 
             # 1) 发场景（已有场景就复用：重跑会从场景池里再抽，白耗留出集）
@@ -570,6 +595,9 @@ class PersonaLoopStudio(NekoPluginBase):
                 if code != 0:
                     raise RuntimeError("切批次失败，见日志")
                 meta["samples_sha"] = samples_sha
+                # 切完立刻落盘：审稿/合并中途失败再跑时，磁盘上得有这个 sha 才认得出
+                # 「样本没变、判词还在」，否则会走 split --archive 把已出的判词归档重审（重复花钱）。
+                self._write_json(rdir / "run_meta.json", meta)
 
             # 5) 盲审
             await self._review(reviews)
@@ -585,11 +613,7 @@ class PersonaLoopStudio(NekoPluginBase):
             if not (rdir / "scores.json").exists():
                 raise RuntimeError("合并跑完了但没有 scores.json，看日志里的 problem 行")
 
-            meta.update({
-                "finished_at": int(time.time()),
-                "review_mode": meta.get("review_mode")
-                or ("briefed" if self._brief().strip() else "human-only"),
-            })
+            meta.update({"finished_at": int(time.time())})
             self._write_json(rdir / "run_meta.json", meta)
 
             self._run.update(status="done", stage="merge", progress=100, error="")
@@ -616,7 +640,7 @@ class PersonaLoopStudio(NekoPluginBase):
         return best[1] if best else None
 
     async def _review(self, reviews: Path) -> None:
-        st = self._settings()
+        st = self._effective_settings()
         rubric_path = VENDOR / "references" / "review-rubric.md"
         rubric = rubric_path.read_text(encoding="utf-8") if rubric_path.exists() else ""
         if not rubric:
@@ -835,7 +859,7 @@ class PersonaLoopStudio(NekoPluginBase):
             return Err(SdkError("已经有一轮在跑了"))
         # 先在花钱之前把配置问题拦下来
         try:
-            st = self._settings()
+            st = self._effective_settings()
             self._preflight(st)
             _n, _rdir, will_resume = self._plan_round(self._project, bool(final), False)
             if will_resume and not fresh:

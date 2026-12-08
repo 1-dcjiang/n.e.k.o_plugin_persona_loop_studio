@@ -27,10 +27,17 @@
                        标签聚合 ──▶ 病根与处方 ──▶ 你改一句 ──▶ 复测
 ```
 
-- **静态体检**：19 条确定性规则，专挑「必然出戏」的写法（助手词、绝对化、没有台词样例、人设自身用 markdown 导致回复带列表……）。
+- **静态体检**：11 条确定性规则，专挑「必然出戏」的写法（助手词、绝对化、没有台词样例、人设自身用 markdown 导致回复带列表……）。
 - **盲审**：审稿模型只拿到 `batch-NN.md`（对方说什么 + 她回什么）和一份 **brief**（她应该是谁）；拿不到人设原文、拿不到上一轮分数。判据是上游 `references/review-rubric.md` 全文内联进系统提示，不要求模型去「读文件」。
 - **病根与处方**：26 个标签每个都对应「表现 / 该动人设哪一句 / 常见根因」，不是给个分数就完事。
 - **防刷分**：场景有 lock 文件，用过的不会再抽；改完人设换新场景复测。
+
+### 0.1.3 修掉的事
+
+1. **续跑不再重复掏审稿费**：切完批次就立刻把样本哈希写进 `run_meta.json`，而不是等合并成功才写。以前「切完批次、但审稿或合并中途失败」再跑时，磁盘上没有这个哈希，判定条件为假，会走 `split_batches --archive` 把已出的判词归档、整轮重审——0.1.2 只修到了「切批后一次成功」那条路径。
+2. **只在环境变量里填 Key 也能审稿**：预检、出样本、盲审现在共用 `_effective_settings()`（面板值 + 环境变量回退）。以前预检拿的是回退后的 Key、审稿拿的是面板里的空串，这样的人预检能过、审稿必然 401。
+3. **补 brief 不再洗白旧判词**：`review_mode` 与 `brief_sha` 只在这一轮第一次开跑时写。事后补 brief 再续跑，旧批次仍记「未判定 persona」，不会被整轮改记成 `briefed`；改了 brief 或换了审稿模型再续跑会被拦下，提示「放弃旧轮重开」。
+4. **静态体检的「缺少篇幅约束」不再判反**：写了长度约束的人设不再被判「缺约束」，真没写才提示；证据片段改成在同一段文本里切，人设里有代码块时不再错位。
 
 ### 0.1.2 修掉的事
 
@@ -113,7 +120,7 @@ persona_loop_studio/
 测试：
 
 ```bash
-python -m unittest discover -s tests -t .   # 48 个单测，不联网（Key 隔离、URL 策略、prompt 契约、面板契约、轮次规划/续跑守卫、子进程环境、i18n 扁平键）
+python -m unittest discover -s tests -t .   # 55 个单测，不联网（Key 隔离、URL 策略、prompt 契约、面板契约、轮次规划/续跑守卫、续跑计费与 review_mode、子进程环境、i18n 扁平键）
 python -m tests.smoke_pipeline               # 整链路烟测，不联网，含最终验收分支
 ```
 
@@ -124,7 +131,7 @@ python -m tests.smoke_pipeline               # 整链路烟测，不联网，含
 ```bash
 neko-plugin check . --release     # 发版前自检：清单、权限、仓库整洁度
 git push                          # 推 tag 之前先让 verify.yml 跑绿
-git tag v0.1.2 && git push origin v0.1.2   # release.yml 构建 .neko-plugin 并建 Release
+git tag v0.1.3 && git push origin v0.1.3   # release.yml 构建 .neko-plugin 并建 Release
 ```
 
 Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main`

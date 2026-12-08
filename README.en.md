@@ -30,7 +30,7 @@ persona ──▶ static lint (free, instant)
                               tag aggregation ──▶ diagnosis ──▶ you edit one line ──▶ re-test
 ```
 
-- **Static lint**: 19 deterministic rules aimed at writing that *always* breaks character
+- **Static lint**: 11 deterministic rules aimed at writing that *always* breaks character
   (assistant vocabulary, absolutes, no sample line, the persona itself written in markdown so the
   replies come back as lists…).
 - **Blind review**: the reviewer receives `batch-NN.md` (what they said, what she replied) plus a
@@ -41,6 +41,26 @@ persona ──▶ static lint (free, instant)
   root cause*. Not just a score.
 - **No score farming**: scenario pools are locked; used scenarios never repeat, so a re-test uses
   fresh material.
+
+### What 0.1.3 fixes
+
+1. **Resuming no longer pays the reviewer twice.** The samples hash is written to `run_meta.json` as
+   soon as batches are split, not only after the merge succeeds. A run that died during review or
+   merge used to come back with no hash on disk, fail the reuse check, and go through
+   `split_batches --archive` — verdicts archived, whole round re-reviewed. 0.1.2 only covered the
+   "split then succeed" path.
+2. **An env-only key now reaches the reviewer.** Preflight, sampling and review share one
+   `_effective_settings()` (panel values plus the environment fallback). Preflight used to see the
+   fallback key while review saw the empty panel field, so anyone who only exported the key passed
+   preflight and got a guaranteed 401 at review time.
+3. **Adding a brief no longer launders old verdicts.** `review_mode` and `brief_sha` are written once,
+   when the round first starts. Adding a brief and resuming keeps the old batches marked as
+   *persona not judged* instead of relabelling the whole round `briefed`; changing the brief or the
+   reviewer model on resume is refused with *Discard and restart*.
+4. **The "missing length constraint" lint rule was inverted.** Personas that *do* constrain length
+   are no longer told they lack a length rule — only personas without one are. Evidence snippets are
+   now sliced from the same text they are matched in, so a code block in the persona no longer
+   misaligns them.
 
 ### What 0.1.2 fixes
 
@@ -174,7 +194,7 @@ templates produced by `neko-plugin setup-repo --git --github-actions` (they carr
 ```bash
 neko-plugin check . --release              # manifest, permissions, clean working tree
 git push                                   # let verify.yml go green before tagging
-git tag v0.1.2 && git push origin v0.1.2   # release.yml builds the .neko-plugin and creates the Release
+git tag v0.1.3 && git push origin v0.1.3   # release.yml builds the .neko-plugin and creates the Release
 ```
 
 The Release is built by the reusable workflow
