@@ -13,6 +13,7 @@ from core.reviewer import (
     TAGS,
     ReviewConfigError,
     build_messages,
+    chat_url,
     check_endpoint,
     parse_verdicts,
     resolve_reviewer,
@@ -78,6 +79,17 @@ class Lint(unittest.TestCase):
         check = next(c for c in lint_persona(text)["checks"] if c["code"] == "assistant_words")
         self.assertIn("乐于助人", check["evidence"])
         self.assertNotIn("```", check["evidence"])
+
+    def test_length_rule_recognises_more_phrasings(self):
+        """N4：方向修对了，但「控制在两句以内」「回复很短」这类写法以前不命中。"""
+        base = (
+            "她住在老城区六楼，做夜班调音。说话短，句子经常只有半截。\n"
+            "「行吧。」\n「你这话说得像在上坟。」\n"
+            "底线：不追问对方的隐私，不承诺自己做不到的事。\n"
+        )
+        for phrase in ("回复控制在两句话以内。", "每次回复很短。", "控制在三句以内。"):
+            codes = {c["code"] for c in lint_persona(base + phrase)["checks"]}
+            self.assertNotIn("length", codes, phrase)
 
 
 class VerdictParsing(unittest.TestCase):
@@ -181,6 +193,18 @@ class EndpointPolicy(unittest.TestCase):
         self.assertEqual(check_endpoint("https://api.deepseek.com/v1/"), "https://api.deepseek.com/v1")
         self.assertTrue(check_endpoint("http://127.0.0.1:8080/v1"))
         self.assertTrue(check_endpoint("http://localhost:11434/v1"))
+
+
+class ChatEndpoint(unittest.TestCase):
+    """A6：用户粘完整接口地址时，不能再追加一次 /chat/completions（会 404 且不重试）。"""
+
+    def test_full_endpoint_is_not_doubled(self):
+        self.assertEqual(chat_url("https://api.x.com/v1/chat/completions"),
+                         "https://api.x.com/v1/chat/completions")
+
+    def test_plain_base_is_appended_once(self):
+        self.assertEqual(chat_url("https://api.x.com/v1/"), "https://api.x.com/v1/chat/completions")
+        self.assertEqual(chat_url("https://api.x.com/v1"), "https://api.x.com/v1/chat/completions")
 
 
 class ReviewerPrompt(unittest.TestCase):

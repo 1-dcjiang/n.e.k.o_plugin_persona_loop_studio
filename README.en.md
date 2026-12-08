@@ -42,6 +42,30 @@ persona ──▶ static lint (free, instant)
 - **No score farming**: scenario pools are locked; used scenarios never repeat, so a re-test uses
   fresh material.
 
+### What 0.1.4 fixes
+
+1. **Adding a brief no longer forces you to throw away paid samples** (a UX regression from 0.1.3).
+   A brief only affects review. The guard now applies only when the round already has verdicts; with
+   no verdicts the round proceeds under the new brief, is recorded as `briefed`, and reuses both the
+   samples and the batches. Same for switching the reviewer model.
+2. **Changing the endpoint without a new key is refused.** If the host of `base_url` or
+   `reviewer_base_url` changes and this save carries no new key, the whole save is rejected (enter `-`
+   to clear the old key) — vendor A's key no longer travels to vendor B. Same-host path changes are
+   unaffected.
+3. **A pasted full endpoint no longer gets `/chat/completions` appended twice** — which used to return
+   404, treated as a non-retryable fatal error.
+4. **Verdicts are written atomically, and the skip check compares ids.** `write .tmp` then `replace`;
+   an existing verdict file whose ids do not match the batch (a run killed mid-write) is judged again
+   instead of being skipped as complete.
+5. **The `length` rule recognises more phrasings** ("keep it under two sentences", "replies are very
+   short"), and its hint says it is keyword-based, so a miss does not prove you omitted it.
+6. **`poll`'s `llm_result_fields` is now `["run"]`** — it returns the whole snapshot with progress
+   under `run`, which is where the previously declared `status` / `progress` never matched.
+
+Upgrade note: unfinished rounds created by 0.1.2 or earlier have no `brief_sha`, so the brief check is
+skipped for them, and their `review_mode` was rewritten on every resume — that cannot be undone. Use
+*Discard and restart* for a clean re-test.
+
 ### What 0.1.3 fixes
 
 1. **Resuming no longer pays the reviewer twice.** The samples hash is written to `run_meta.json` as
@@ -194,7 +218,7 @@ templates produced by `neko-plugin setup-repo --git --github-actions` (they carr
 ```bash
 neko-plugin check . --release              # manifest, permissions, clean working tree
 git push                                   # let verify.yml go green before tagging
-git tag v0.1.3 && git push origin v0.1.3   # release.yml builds the .neko-plugin and creates the Release
+git tag v0.1.4 && git push origin v0.1.4   # release.yml builds the .neko-plugin and creates the Release
 ```
 
 The Release is built by the reusable workflow

@@ -205,8 +205,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
+def chat_url(base_url: str) -> str:
+    """把用户填的地址拼成 chat completions 端点。
+
+    有人会直接把完整接口地址粘进来（`.../v1/chat/completions`），以前无条件再追加一次
+    就变成 `.../chat/completions/chat/completions`，返回 404 还被当成不可重试的致命错误。
+    上游 gen_samples 对这种情况有兜底，这里保持一致。
+    """
+    base = (base_url or "").rstrip("/")
+    if base.lower().endswith("/chat/completions"):
+        return base
+    return base + "/chat/completions"
+
+
 def _post(base_url: str, key: str, payload: dict, timeout: int) -> dict:
-    url = base_url.rstrip("/") + "/chat/completions"
+    url = chat_url(base_url)
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST")
     req.add_header("Content-Type", "application/json")

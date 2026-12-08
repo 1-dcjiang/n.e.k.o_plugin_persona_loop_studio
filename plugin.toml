@@ -3,7 +3,7 @@ id = "persona_loop_studio"
 name = "人设调校台"
 type = "plugin"
 passive = true
-version = "0.1.3"
+version = "0.1.4"
 entry = "plugin.plugins.persona_loop_studio:PersonaLoopStudio"
 
 description = """

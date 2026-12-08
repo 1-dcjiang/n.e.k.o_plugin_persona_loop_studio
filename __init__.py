@@ -25,6 +25,7 @@ import re
 import shutil
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 from plugin.sdk.plugin import (
@@ -87,6 +88,38 @@ STAGE_LABELS = {
     "review": "盲审",
     "merge": "合并报告",
 }
+
+
+def _host(url: str) -> str:
+    """地址的主机名（含端口），用来判断「还是不是同一家」。"""
+    return urllib.parse.urlsplit((url or "").strip()).netloc.lower()
+
+
+def _atomic_write(path: Path, text: str) -> None:
+    """写文本先落 .tmp 再 replace：中途被杀时不会留下半截文件冒充完整产物。"""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _verdict_ids(path: Path) -> set[str]:
+    """读出一份判词文件里真正写成功的 id（坏行忽略）。用来判断它是不是完整的一批。"""
+    out: set[str] = set()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            vid = str(json.loads(line).get("id", "")).strip()
+        except (json.JSONDecodeError, AttributeError):
+            continue
+        if vid:
+            out.add(vid)
+    return out
 
 
 @neko_plugin
@@ -455,6 +488,19 @@ class PersonaLoopStudio(NekoPluginBase):
     def _round_meta(self, rdir: Path) -> dict:
         return self._read_json(rdir / "run_meta.json", {}) or {}
 
+    def _has_verdicts(self, rdir: Path) -> bool:
+        """这一轮有没有已经花钱买来的判词。
+
+        brief / 审稿模型只影响审稿阶段：一份判词都还没出时，整轮都能按新判据判，
+        没有理由逼用户丢掉已经出好的样本（那是真金白银）。只有已经出过判词、
+        换了判据会让同一轮混进两套标准时，才拦。
+        """
+        for path in (rdir / "reviews").glob("*.verdicts.jsonl"):
+            with contextlib.suppress(OSError):
+                if path.stat().st_size > 0:
+                    return True
+        return False
+
     def _resume_block(self, rdir: Path | None, st: dict) -> str:
         """续跑前确认还是同一个人设/模型。返回空串表示可以续。"""
         if rdir is None:
@@ -468,16 +514,19 @@ class PersonaLoopStudio(NekoPluginBase):
         if meta.get("model") and meta["model"] != (st.get("model") or ""):
             return ("上一轮用的出样本模型和现在不一样：续跑会混用两个模型。"
                     "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
-        # brief 是 persona 那一项的判据：中途改过，同一轮里就会既有按 brief 判过的批次、
-        # 又有「一律 pass（不判）」的批次，合并出来的 persona 通过率不可信。
+        # brief 是 persona 那一项的判据：中途改过，同一轮里就会既有按旧 brief 判过的批次、
+        # 又有按新 brief 判的批次，合并出来的 persona 通过率不可信。但只有在「已经出过判词」
+        # 时才值得拦——一份判词都还没有时，整轮都能按新 brief 判，没必要丢掉已出的样本。
         if "brief_sha" in meta and meta["brief_sha"] != self._sha(self._brief()):
-            return ("这一轮开始时的 brief 和现在不一样（后来补了或改了）。续跑会让同一轮里混进"
-                    "两套判据，「判过 persona」和「没判 persona」的批次被一起统计，通过率会显得可信。"
-                    "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
+            if self._has_verdicts(rdir):
+                return ("这一轮已经有批次按旧 brief 判过了，现在 brief 变了：续跑会把两套判据"
+                        "混在一起，「判过 persona」和「没判 persona」的批次被一起统计，通过率会显得可信。"
+                        "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
         cur_reviewer = (st.get("reviewer_model") or "").strip() or (st.get("model") or "")
         if meta.get("reviewer_model") and cur_reviewer and meta["reviewer_model"] != cur_reviewer:
-            return ("上一轮的审稿模型和现在不一样：续跑会把两套判词混在同一轮里。"
-                    "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
+            if self._has_verdicts(rdir):
+                return ("这一轮已经有批次用旧审稿模型判过了：续跑会把两套判词混在同一轮里。"
+                        "点「放弃旧轮重开」把旧轮归档，再从新轮次开始。")
         return ""
 
     # ------------------------------------------------------------------ 流水线
@@ -514,6 +563,11 @@ class PersonaLoopStudio(NekoPluginBase):
             # 不能把「没判 persona」的旧批次洗成「判过」，否则面板上的 persona 通过率是假的。
             meta.setdefault("review_mode", "briefed" if self._brief().strip() else "human-only")
             meta.setdefault("brief_sha", self._sha(self._brief()))
+            # 一份判词都还没出：整轮都还能按现在的 brief 判，把模式对齐到当前，
+            # 而不是逼用户为了补 brief 丢掉已经出好的样本。
+            if not self._has_verdicts(rdir):
+                meta["review_mode"] = "briefed" if self._brief().strip() else "human-only"
+                meta["brief_sha"] = self._sha(self._brief())
             self._write_json(rdir / "run_meta.json", meta)
 
             # 1) 发场景（已有场景就复用：重跑会从场景池里再抽，白耗留出集）
@@ -661,11 +715,16 @@ class PersonaLoopStudio(NekoPluginBase):
             nonlocal done
             target = reviews / f"{name}.verdicts.jsonl"
             if target.exists() and target.stat().st_size > 0:
-                self._append_log(f"{name} 已有判词，跳过（不重复花钱）")
-                done += 1
-                self._run["progress"] = 66 + int(28 * done / total)
-                self._push()
-                return
+                have = _verdict_ids(target)
+                if have == set(ids):
+                    self._append_log(f"{name} 已有判词，跳过（不重复花钱）")
+                    done += 1
+                    self._run["progress"] = 66 + int(28 * done / total)
+                    self._push()
+                    return
+                # 文件在、但 id 和批次对不上：多半是上次写到一半被杀的残片。
+                # 当成完整判词跳过，合并阶段就会把它们算成漏判。
+                self._append_log(f"{name} 的判词和批次对不上（{len(have)}/{len(ids)} 条），重判这一批")
             md_path = reviews / f"{name}.md"
             if not md_path.exists():
                 raise RuntimeError(f"缺少 {md_path.name}，批次文件不完整")
@@ -697,8 +756,10 @@ class PersonaLoopStudio(NekoPluginBase):
                     raise RuntimeError(f"{name} 漏判 {len(missing)} 条（重试已用尽）")
                 break
             lines = "\n".join(json.dumps(v, ensure_ascii=False) for v in verdicts)
-            target.write_text(lines + ("\n" if lines else ""), encoding="utf-8")
-            (reviews / f"{name}.patterns.md").write_text(patterns_md(name, verdicts), encoding="utf-8")
+            # 先写 .tmp 再 replace：进程写到一半被杀时，磁盘上要么没有判词、要么是完整判词，
+            # 不会留下半截文件被后面当成「已有判词」跳过（那会表现为漏判）。
+            _atomic_write(target, lines + ("\n" if lines else ""))
+            _atomic_write(reviews / f"{name}.patterns.md", patterns_md(name, verdicts))
             if problems:
                 self._append_log(f"[{name}] {len(problems)} 处告警: {problems[0]}")
             done += 1
@@ -799,6 +860,7 @@ class PersonaLoopStudio(NekoPluginBase):
         if self._task and not self._task.done():
             return Err(SdkError("正在跑一轮，等这一轮结束再改设置"))
         cur = self._settings()
+        old = dict(cur)
         # 空串 = 不改（面板状态晚加载时不该把已有配置清空）；显式 "-" = 清空
         for key, val in {
             "base_url": base_url, "model": model,
@@ -824,6 +886,28 @@ class PersonaLoopStudio(NekoPluginBase):
                 cur[key] = ""
             elif val:
                 cur[key] = val
+
+        # 换地址不换 Key，等于把 A 家的 Key 发给 B 家（跨厂商拦截只防「出样本 Key 发给审稿方」，
+        # 防不住这种情况）。改了主机就必须在同一次保存里给出新 Key，或显式填 "-" 清空。
+        for url_key, key_key, label in (
+            ("base_url", "api_key", "出样本地址"),
+            ("reviewer_base_url", "reviewer_api_key", "审稿地址"),
+        ):
+            old_host, new_host = _host(old.get(url_key) or ""), _host(cur.get(url_key) or "")
+            if not (old_host and new_host) or old_host == new_host:
+                continue
+            if not (old.get(key_key) or "").strip():
+                continue  # 本来就没存 Key，没什么可带过去的
+            supplied = str({"api_key": api_key, "reviewer_api_key": reviewer_api_key}[key_key] or "").strip()
+            if supplied and supplied != "-":
+                continue  # 同一次保存带了新 Key，后面会覆盖旧值
+            if supplied == "-":
+                continue  # 用户明确要清空旧 Key
+            return Err(SdkError(
+                f"{label}换了主机（{old_host} → {new_host}），旧 Key 不能跟着发过去。"
+                "请在同一次保存里把 Key 也填成新地址的 Key；只想清掉旧 Key 就填 `-`。"
+            ))
+
         if brief is not None:
             bt = str(brief)
             if bt.strip() == "-":
@@ -901,7 +985,9 @@ class PersonaLoopStudio(NekoPluginBase):
         id="poll",
         name=tr("entries.poll.name", default="刷新状态"),
         description=tr("entries.poll.description", default="读取当前进度与最新分数。"),
-        llm_result_fields=["status", "progress"],
+        # 返回的是整份快照，进度藏在 run 下面；以前声明 status/progress 两个字段，
+        # 在返回值里根本对不上（一致性与可用性都说不通）。
+        llm_result_fields=["run"],
     )
     async def poll(self, **_):
         return Ok(self._snapshot())

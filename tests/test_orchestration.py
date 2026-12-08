@@ -232,35 +232,71 @@ class PipelineRun(Harness):
         # 环境变量里的 Key 只在内存里，不能顺手写进 settings.json
         self.assertEqual(self.plugin._settings()["api_key"], "")
 
-    def test_resume_keeps_original_review_mode(self):
-        """A3：开跑时没有 brief，事后补上再续跑，不能把这一轮改记成 briefed。"""
+    def test_brief_added_before_any_verdict_keeps_samples(self):
+        """N1：一份判词都没出时补 brief，整轮都能按新判据判，不该逼人丢掉已出的样本。"""
         self.fail_at = "review"
         rdir = self.go()
         self.assertEqual(self.meta(rdir)["review_mode"], "human-only")
+        samples_before = (rdir / "samples.jsonl").read_bytes()
 
         (self.work / "brief.md").write_text("她叫阿岚，夜班调音师。\n", encoding="utf-8")
         self.fail_at = ""
         self.go()
+        self.assertEqual(self.plugin._run["status"], "done")
+        self.assertEqual((rdir / "samples.jsonl").read_bytes(), samples_before, "样本被重新生成了")
+        self.assertEqual(len(self.split_calls), 1, "批次被重新切了")
+        self.assertEqual(self.meta(rdir)["review_mode"], "briefed", "整轮应按新 brief 记录")
+
+    def _fake_verdict_file(self, rdir: Path) -> Path:
+        path = rdir / "reviews" / "b001.verdicts.jsonl"
+        path.write_text(
+            json.dumps({"id": "c001", "human": "pass", "persona": "pass", "tags": [], "note": ""}) + "\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_blocks_when_brief_added_after_verdicts(self):
+        """A3：已经出过判词（按「不判 persona」）再补 brief，不能续跑把它洗成已判。"""
+        self.fail_at = "review"
+        rdir = self.go()  # 这一轮没有 brief
+        self._fake_verdict_file(rdir)
+
+        (self.work / "brief.md").write_text("她叫阿岚，夜班调音师。\n", encoding="utf-8")
+        self.assertIn("brief", self.plugin._resume_block(rdir, self.plugin._effective_settings()))
+
+        self.fail_at = ""
+        self.go()
         self.assertEqual(self.plugin._run["status"], "failed")
-        self.assertIn("brief", self.plugin._run["error"])
         self.assertEqual(self.meta(rdir)["review_mode"], "human-only")
 
-    def test_blocks_resume_when_brief_changed(self):
-        (self.work / "brief.md").write_text("她叫阿岚，夜班调音师。\n", encoding="utf-8")
+    def test_blocks_when_reviewer_model_changed_after_verdicts(self):
         self.fail_at = "review"
         rdir = self.go()
-        self.assertEqual(self.meta(rdir)["review_mode"], "briefed")
+        self._fake_verdict_file(rdir)
+        st = self.plugin._effective_settings()
+        st["reviewer_model"] = "another-model"
+        self.assertIn("审稿模型", self.plugin._resume_block(rdir, st))
 
-        (self.work / "brief.md").write_text("她叫阿岚，白班，说话很短。\n", encoding="utf-8")
-        reason = self.plugin._resume_block(rdir, self.plugin._effective_settings())
-        self.assertIn("brief", reason)
-
-    def test_blocks_resume_when_reviewer_model_changed(self):
+    def test_reviewer_change_is_allowed_before_any_verdict(self):
+        """N1：审稿模型只影响审稿；一份判词都没有时换了也不用丢样本。"""
         self.fail_at = "review"
         rdir = self.go()
         st = self.plugin._effective_settings()
         st["reviewer_model"] = "another-model"
-        self.assertIn("审稿模型", self.plugin._resume_block(rdir, st))
+        self.assertEqual(self.plugin._resume_block(rdir, st), "")
+
+    def test_partial_verdict_file_is_judged_again(self):
+        """B2：判词文件存在但 id 对不上（写到一半被杀），不能当成完整判词跳过。"""
+        self.fail_at = "review"
+        rdir = self.go()
+        half = rdir / "reviews" / "b001.verdicts.jsonl"
+        half.write_text('{"id": "zzz", "human": "pass", "persona": "pass", "tags": [], "note": ""}\n',
+                        encoding="utf-8")
+        self.fail_at = ""
+        self.go()
+        self.assertEqual(self.plugin._run["status"], "done")
+        ids = {json.loads(line)["id"] for line in half.read_text(encoding="utf-8").splitlines() if line.strip()}
+        self.assertEqual(ids, {"c001"})
 
 
 class SettingsPersistence(Harness):
@@ -278,6 +314,32 @@ class SettingsPersistence(Harness):
         self.plugin._write_json(target, {"api_key": "sk-x"}, private=True)
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
         self.assertEqual(json.loads(target.read_text(encoding="utf-8"))["api_key"], "sk-x")
+
+    def test_switching_host_without_new_key_is_refused(self):
+        """A5：换地址不换 Key，等于把 A 家的 Key 发给 B 家。"""
+        asyncio.run(self.plugin.save_settings(
+            base_url="https://api.deepseek.com/v1", api_key="sk-a", model="m1"))
+        res = asyncio.run(self.plugin.save_settings(base_url="https://api.moonshot.cn/v1"))
+        self.assertIsInstance(res, studio.Err)
+        # 真实宿主的 Err 把信息放在 .error 上，桩里放在 .value 上
+        text = str(getattr(res, "value", None) or getattr(res, "error", None) or "")
+        self.assertIn("旧 Key", text)
+        self.assertEqual(self.plugin._settings()["base_url"], "https://api.deepseek.com/v1")
+        self.assertEqual(self.plugin._settings()["api_key"], "sk-a")
+
+    def test_switching_host_with_new_key_is_allowed(self):
+        asyncio.run(self.plugin.save_settings(
+            base_url="https://api.deepseek.com/v1", api_key="sk-a", model="m1"))
+        asyncio.run(self.plugin.save_settings(base_url="https://api.moonshot.cn/v1", api_key="sk-b"))
+        self.assertEqual(self.plugin._settings()["base_url"], "https://api.moonshot.cn/v1")
+        self.assertEqual(self.plugin._settings()["api_key"], "sk-b")
+
+    def test_same_host_path_change_keeps_key(self):
+        asyncio.run(self.plugin.save_settings(
+            base_url="https://api.deepseek.com/v1", api_key="sk-a", model="m1"))
+        asyncio.run(self.plugin.save_settings(base_url="https://api.deepseek.com/v1beta"))
+        self.assertEqual(self.plugin._settings()["api_key"], "sk-a")
+        self.assertEqual(self.plugin._settings()["base_url"], "https://api.deepseek.com/v1beta")
 
 
 class StageAndStatusLabels(unittest.TestCase):

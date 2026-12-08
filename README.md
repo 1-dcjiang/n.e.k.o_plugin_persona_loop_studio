@@ -32,6 +32,17 @@
 - **病根与处方**：26 个标签每个都对应「表现 / 该动人设哪一句 / 常见根因」，不是给个分数就完事。
 - **防刷分**：场景有 lock 文件，用过的不会再抽；改完人设换新场景复测。
 
+### 0.1.4 修掉的事
+
+1. **补 brief 不再逼你丢掉已出的样本**（0.1.3 引入的体验回归）：brief 只影响审稿。现在只有「这一轮已经出过判词」时才拦；一份判词都没有时直接按新 brief 放行，整轮记为 `briefed`，样本与批次都复用。换审稿模型同理。
+2. **换地址不换 Key 会被拒绝**：`base_url` / `reviewer_base_url` 的主机变了、而这次保存没给新 Key，整次保存被拒（只想清空旧 Key 就填 `-`）——不再把 A 家的 Key 发给 B 家。同主机下改路径不受影响。
+3. **接口地址已带 `/chat/completions` 时不再重复追加**：以前会拼成 `.../chat/completions/chat/completions`，返回 404 还被当成不可重试的致命错误。
+4. **判词改为原子写入，跳过前校验 id 集合**：先写 `.tmp` 再 `replace`；已有判词文件如果 id 与批次对不上（上次写到一半被杀），当残片重判，而不是当完整判词跳过。
+5. **`length` 规则认得更宽**：「控制在两句话以内」「每次回复很短」这类写法不再被误报；提示里注明「按关键词判断，命不中不代表没写」。
+6. **`poll` 的 `llm_result_fields` 改成 `["run"]`**：返回的是整份快照，进度在 `run` 下面，之前声明的 `status` / `progress` 在返回值里对不上。
+
+升级提示：0.1.2 及更早留下的未完成轮次，`run_meta.json` 里没有 `brief_sha`，brief 校验会被跳过；而 `review_mode` 在 0.1.2 里每轮都会被重写，已经无法回溯。要从干净状态复测，用「放弃旧轮重开」。
+
 ### 0.1.3 修掉的事
 
 1. **续跑不再重复掏审稿费**：切完批次就立刻把样本哈希写进 `run_meta.json`，而不是等合并成功才写。以前「切完批次、但审稿或合并中途失败」再跑时，磁盘上没有这个哈希，判定条件为假，会走 `split_batches --archive` 把已出的判词归档、整轮重审——0.1.2 只修到了「切批后一次成功」那条路径。
@@ -120,7 +131,7 @@ persona_loop_studio/
 测试：
 
 ```bash
-python -m unittest discover -s tests -t .   # 55 个单测，不联网（Key 隔离、URL 策略、prompt 契约、面板契约、轮次规划/续跑守卫、续跑计费与 review_mode、子进程环境、i18n 扁平键）
+python -m unittest discover -s tests -t .   # 63 个单测，不联网（Key 隔离、URL 策略、prompt 契约、面板契约、轮次规划/续跑守卫、续跑计费与 review_mode、判词原子写入、子进程环境、i18n 扁平键）
 python -m tests.smoke_pipeline               # 整链路烟测，不联网，含最终验收分支
 ```
 
@@ -131,7 +142,7 @@ python -m tests.smoke_pipeline               # 整链路烟测，不联网，含
 ```bash
 neko-plugin check . --release     # 发版前自检：清单、权限、仓库整洁度
 git push                          # 推 tag 之前先让 verify.yml 跑绿
-git tag v0.1.3 && git push origin v0.1.3   # release.yml 构建 .neko-plugin 并建 Release
+git tag v0.1.4 && git push origin v0.1.4   # release.yml 构建 .neko-plugin 并建 Release
 ```
 
 Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main`
