@@ -403,6 +403,226 @@ class SettingsPersistence(Harness):
         self.assertEqual(self.plugin._settings()["base_url"], "https://api.deepseek.com/v1beta")
 
 
+class PersonCheck(Harness):
+    """v0.2.1：把上游 human_check 的 make / score 接到面板。
+
+    脚本换成假实现：只验证面板传对的参数、写到对的地方、把结果读回来。
+    真实的 CLI 行为另有一次性端到端验证（make→伪造答案→score），不进单测。
+    """
+
+    def _err_text(self, res) -> str:
+        """桩里 Err.value 是异常，真实宿主可能挂在 .error 上：两处都试。"""
+        for attr in ("value", "error"):
+            got = getattr(res, attr, None)
+            if got is not None:
+                return str(getattr(got, "message", got))
+        return str(res)
+
+    def _patch_tool(self, *, code: int = 0, out: str = "", on_call=None):
+        calls = []
+
+        async def fake(name, args, timeout=180.0):
+            calls.append((name, list(args)))
+            if on_call:
+                on_call(name, args)
+            return code, out
+
+        self.plugin._tool = fake
+        return calls
+
+    def _write_page(self, rdir: Path, *, pair: bool = True, answers: bool = False, result: dict | None = None):
+        hd = rdir / "human-check"
+        hd.mkdir(parents=True, exist_ok=True)
+        items = [{"id": "q01", "sid": "c001", "kind": "pair" if pair else "single"}]
+        if pair:
+            items.append({"id": "q02", "sid": "c002", "kind": "single"})
+        (hd / "key.json").write_text(json.dumps({
+            "id": "abc123", "round": str(rdir), "against": "", "seed": 1, "lang": "zh", "items": items,
+        }, ensure_ascii=False), encoding="utf-8")
+        (hd / "check.html").write_text("<html></html>", encoding="utf-8")
+        if answers:
+            (hd / "answers.jsonl").write_text('{"id": "q01", "choice": "left"}\n', encoding="utf-8")
+        if result is not None:
+            (hd / "result.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+            (hd / "report.md").write_text("# report\n", encoding="utf-8")
+        return hd
+
+    def test_make_pairs_against_previous_scored_round(self):
+        r1 = self.make_round("r1", samples=True, scores=True)
+        r2 = self.make_round("r2", samples=True)
+        calls = self._patch_tool(on_call=lambda name, args: self._write_page(r2))
+
+        res = asyncio.run(self.plugin.human_check(round="r2"))
+
+        self.assertIsInstance(res, studio.Ok, self._err_text(res))
+        name, args = calls[0]
+        self.assertEqual(name, "human_check.py")
+        self.assertEqual(args[:2], ["make", str(r2)])  # 子命令在前，round 在后
+        self.assertEqual(args[2:4], ["--against", str(r1)])
+        self.assertEqual(res.value["against"], "r1")
+        self.assertEqual(res.value["pairs"], 1)
+        self.assertEqual(res.value["singles"], 1)
+        self.assertEqual(res.value["html"], str(r2 / "human-check" / "check.html"))
+
+    def test_first_round_asks_singles_only(self):
+        r1 = self.make_round("r1", samples=True, scores=True)
+        calls = self._patch_tool(on_call=lambda name, args: self._write_page(r1, pair=False))
+
+        res = asyncio.run(self.plugin.human_check())  # 留空取最新
+
+        self.assertIsInstance(res, studio.Ok, self._err_text(res))
+        self.assertEqual(calls[0][1][0], "make")
+        self.assertNotIn("--against", calls[0][1])
+        self.assertEqual(res.value["round"], "r1")
+        self.assertEqual(res.value["against"], "")
+
+    def test_round_without_samples_is_refused(self):
+        self.make_round("r1", samples=True, scores=True)
+        self.make_round("r2")
+        calls = self._patch_tool()
+        res = asyncio.run(self.plugin.human_check(round="r2"))
+        self.assertIsInstance(res, studio.Err)
+        self.assertIn("样本", self._err_text(res))
+        self.assertEqual(calls, [])
+
+    def test_unknown_round_name_is_refused(self):
+        self.make_round("r1", samples=True)
+        calls = self._patch_tool()
+        for bad in ("../etc", "r99", "persona.md"):
+            res = asyncio.run(self.plugin.human_check(round=bad))
+            self.assertIsInstance(res, studio.Err, bad)
+        self.assertEqual(calls, [])
+
+    def test_answered_round_needs_again_flag(self):
+        r1 = self.make_round("r1", samples=True, scores=True)
+        hd = self._write_page(r1, answers=True)
+        calls = self._patch_tool(on_call=lambda name, args: self._write_page(r1, answers=True))
+
+        res = asyncio.run(self.plugin.human_check(round="r1"))
+        self.assertIsInstance(res, studio.Err)
+        self.assertIn("重新出一套", self._err_text(res))
+        self.assertEqual(calls, [])
+
+        res = asyncio.run(self.plugin.human_check(round="r1", again=True))
+        self.assertIsInstance(res, studio.Ok, self._err_text(res))
+        self.assertIn("--again", calls[0][1])
+        self.assertTrue(hd.exists())
+
+    def test_failed_make_surfaces_the_script_message(self):
+        self.make_round("r1", samples=True, scores=True)
+        self._patch_tool(code=1, out="note: something\nnothing to ask: no complete replies\n")
+        res = asyncio.run(self.plugin.human_check(round="r1"))
+        self.assertIsInstance(res, studio.Err)
+        self.assertIn("nothing to ask", self._err_text(res))
+
+    def test_score_writes_the_upload_and_reads_the_summary(self):
+        r1 = self.make_round("r1", samples=True, scores=True)
+        hd = self._write_page(r1)
+
+        def after(name, args):
+            (hd / "result.json").write_text(json.dumps({
+                "check": "abc123", "round": str(r1), "against": "", "asked": 2, "answered": 2,
+                "pairs": {"new": 18, "old": 5, "same": 1, "p": 0.01, "verdict": "newer"},
+                "singles": {"pass": 12, "fail": 3, "estimated_pass_rate": 0.78},
+                "says": ["Pairs: this round reads better to the person."],
+            }, ensure_ascii=False), encoding="utf-8")
+            (hd / "report.md").write_text("# report\n", encoding="utf-8")
+
+        calls = self._patch_tool(on_call=after)
+        text = '{"check": "abc123", "answers": [{"id": "q01", "choice": "left"}]}'
+        res = asyncio.run(self.plugin.score_human_check(answers=text))
+
+        self.assertIsInstance(res, studio.Ok, self._err_text(res))
+        name, args = calls[0]
+        self.assertEqual(name, "human_check.py")
+        self.assertEqual(args[:2], ["score", str(r1)])
+        upload = Path(args[3])
+        self.assertEqual(args[2], "--answers")
+        self.assertEqual(upload, hd / "answers-upload.json")
+        self.assertEqual(upload.read_text(encoding="utf-8"), text)  # 原文落盘，不改写
+        self.assertEqual(res.value["pairs"]["verdict"], "newer")
+        self.assertEqual(res.value["singles"]["pass"], 12)
+        self.assertEqual(res.value["report"], str(hd / "report.md"))
+
+    def test_score_refuses_empty_and_oversized_answers(self):
+        r1 = self.make_round("r1", samples=True)
+        self._write_page(r1)
+        calls = self._patch_tool()
+        res = asyncio.run(self.plugin.score_human_check(answers="   "))
+        self.assertIsInstance(res, studio.Err)
+        res = asyncio.run(self.plugin.score_human_check(answers="x" * 2_000_001))
+        self.assertIsInstance(res, studio.Err)
+        self.assertEqual(calls, [])
+
+    def test_score_without_a_page_is_refused(self):
+        self.make_round("r1", samples=True)
+        self._patch_tool()
+        res = asyncio.run(self.plugin.score_human_check(answers='{"check": "x", "answers": []}'))
+        self.assertIsInstance(res, studio.Err)
+        self.assertIn("盲测页", self._err_text(res))
+
+    def test_open_refuses_when_no_page(self):
+        self.make_round("r1", samples=True)
+        res = asyncio.run(self.plugin.open_human_check())
+        self.assertIsInstance(res, studio.Err)
+
+    def test_open_launches_the_generated_page(self):
+        r1 = self.make_round("r1", samples=True)
+        hd = self._write_page(r1)
+        opened = []
+        old = getattr(os, "startfile", None)
+        setattr(os, "startfile", lambda path: opened.append(path))  # noqa: B010
+        self.addCleanup(lambda: setattr(os, "startfile", old) if old else delattr(os, "startfile"))
+        res = asyncio.run(self.plugin.open_human_check())
+        self.assertIsInstance(res, studio.Ok, self._err_text(res))
+        self.assertEqual(opened, [str((hd / "check.html").resolve())])
+
+    def test_older_round_page_is_the_one_used(self):
+        """只给 r1 出过题、r2 已经跑起来时，快照与「打开」都要指向 r1，不是最新轮。"""
+        r1 = self.make_round("r1", samples=True, scores=True)
+        hd = self._write_page(r1)
+        self.make_round("r2", samples=True)
+
+        self.assertEqual(self.plugin._snapshot()["human_check"]["round"], "r1")
+        opened = []
+        old = getattr(os, "startfile", None)
+        setattr(os, "startfile", lambda path: opened.append(path))  # noqa: B010
+        self.addCleanup(lambda: setattr(os, "startfile", old) if old else delattr(os, "startfile"))
+        asyncio.run(self.plugin.open_human_check())
+        self.assertEqual(opened, [str((hd / "check.html").resolve())])
+
+        (hd / "result.json").write_text(json.dumps({"asked": 1, "answered": 1, "says": ["ok"]}), encoding="utf-8")
+        calls = self._patch_tool()
+        res = asyncio.run(self.plugin.score_human_check(answers='{"check": "abc123", "answers": []}'))
+        self.assertIsInstance(res, studio.Ok, self._err_text(res))
+        self.assertEqual(calls[0][1][:2], ["score", str(r1)])
+
+    def test_snapshot_reports_the_person_check(self):
+        r1 = self.make_round("r1", samples=True, scores=True)
+        r2 = self.make_round("r2", samples=True)
+        hd = self._write_page(r2)
+        (hd / "key.json").write_text(json.dumps({
+            "id": "abc123", "round": str(r2), "against": str(r1), "seed": 1, "lang": "zh",
+            "items": [{"id": "q01", "kind": "pair"}],
+        }, ensure_ascii=False), encoding="utf-8")
+        (hd / "result.json").write_text(json.dumps({
+            "asked": 1, "answered": 1, "pairs": {"new": 18, "old": 5, "same": 1, "p": 0.01, "verdict": "newer"},
+            "singles": {"pass": 12, "fail": 3}, "says": ["a", "b"],
+        }, ensure_ascii=False), encoding="utf-8")
+        snap = self.plugin._snapshot()["human_check"]
+        self.assertEqual(snap["round"], "r2")
+        self.assertEqual(snap["against"], "r1")  # 只给目录名，不把绝对路径抛给面板
+        self.assertEqual(snap["asked"], 1)
+        self.assertEqual(snap["answered"], 1)
+        self.assertEqual(snap["pairs"]["verdict"], "newer")
+        self.assertEqual(snap["says"], ["a", "b"])
+        self.assertTrue(snap["has_page"])
+
+    def test_snapshot_without_a_check_is_empty(self):
+        self.make_round("r1", samples=True)
+        self.assertEqual(self.plugin._snapshot()["human_check"], {})
+
+
 class StageAndStatusLabels(unittest.TestCase):
     """面板里的动态键（阶段名/状态名）必须在两份语言包里都有。"""
 

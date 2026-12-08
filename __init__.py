@@ -326,6 +326,7 @@ class PersonaLoopStudio(NekoPluginBase):
             "scores": scores,
             "hints": hints,
             "sample_lint": sample_lint,
+            "human_check": self._human_check_summary(self._human_check_round()),
             "history": history,
             "resume": resume,
             "workdir": str(self._project),
@@ -1049,3 +1050,190 @@ class PersonaLoopStudio(NekoPluginBase):
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(f"打不开目录: {exc}"))
         return Ok({"path": path})
+
+    # -------------------------------------------------------- 真人盲测（human_check）
+    # 上游 human_check.py 的 make/serve/score 三段。这里只接 make + 粘贴答案 + score：
+    # 页面在 post 为空时会给出「下载结果文件 / 复制结果」，不需要起本地 HTTP 服务，
+    # 也就不会有一个阻塞 120 分钟的进程挂在面板里。
+    def _resolve_round(self, name: str) -> Path | None:
+        """面板传进来的轮次名（r3 / 3 / 空=最新）→ 真实目录，别的路径一律不认。"""
+        key = str(name or "").strip()
+        rounds = {d.name: d for _, d in self._round_dirs()}
+        if not key:
+            return self._latest_round()
+        return rounds.get(key if key.startswith("r") else f"r{key}")
+
+    def _human_check_round(self) -> Path | None:
+        """最近一个真出过盲测页的轮次（可能不是最新轮次：只给旧轮出过题）。"""
+        for _, d in reversed(self._round_dirs()):
+            if (d / "human-check" / "key.json").exists():
+                return d
+        return None
+
+    def _human_check_summary(self, rdir: Path | None) -> dict:
+        if rdir is None:
+            return {}
+        hd = rdir / "human-check"
+        key = self._read_json(hd / "key.json", {}) or {}
+        if not key:
+            return {}
+        res = self._read_json(hd / "result.json", {}) or {}
+        pairs = res.get("pairs") or {}
+        singles = res.get("singles") or {}
+        against = str(key.get("against") or "")
+        return {
+            "round": rdir.name,
+            "against": Path(against).name if against else "",
+            "asked": len(key.get("items") or []),
+            "has_page": (hd / "check.html").exists(),
+            "answered": res.get("answered"),
+            "pairs": {
+                "new": pairs.get("new"), "old": pairs.get("old"), "same": pairs.get("same"),
+                "p": pairs.get("p"), "verdict": pairs.get("verdict") or "",
+            } if pairs else {},
+            "singles": {
+                "pass": singles.get("pass"), "fail": singles.get("fail"),
+                "estimated": singles.get("estimated_pass_rate"),
+            } if singles else {},
+            # 结论按上游原文给出，不在这里改写措辞
+            "says": [str(x) for x in (res.get("says") or [])][:6],
+            "report": str(hd / "report.md") if (hd / "report.md").exists() else "",
+        }
+
+    async def _tool(self, name: str, args: list[str], timeout: float = 180.0) -> tuple[int, str]:
+        """跑一个短脚本，不占用一轮的进度条和取消按钮（真人盲测就几秒）。"""
+        env = self._child_env(self._effective_settings())
+        self._append_log(f"[{time.strftime('%H:%M:%S')}] $ {name} {' '.join(args)}")
+        proc = await asyncio.create_subprocess_exec(
+            self._python(), str(SCRIPTS / name), *args,
+            cwd=str(self._project), env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        except asyncio.TimeoutError:
+            self._kill(proc)
+            await self._reap(proc)
+            return -1, f"{name} 超时（{int(timeout)}s）"
+        text = (out or b"").decode("utf-8", "replace")
+        for line in text.splitlines()[-80:]:
+            if line.strip():
+                self._append_log(line)
+        self._push()
+        return proc.returncode or 0, text
+
+    @ui.action(label=tr("actions.humanCheck.label", default="生成真人盲测页"), group="run", order=50, refresh_context=True)
+    @plugin_entry(
+        id="human_check",
+        name=tr("entries.humanCheck.name", default="生成真人盲测页"),
+        description=tr("entries.humanCheck.description", default="按上游 human_check 出一套盲测题：同题两轮对比 + 单条判真。"),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "round": {"type": "string", "description": tr("schema.round", default="轮次名（r3 或 3），留空取最新")},
+                "again": {"type": "boolean", "description": tr("schema.again", default="已有答案时，把旧的一套归档并重新出题")},
+                "pairs": {"type": "integer", "description": tr("schema.pairs", default="对比题数量，缺省 24")},
+            },
+        },
+        llm_result_fields=["html"],
+    )
+    async def human_check(self, round: str = "", again: bool = False, pairs: int = 0, **_):
+        if self._task and not self._task.done():
+            return Err(SdkError(tr("errors.busy", default="正在跑一轮，等这一轮结束再做真人盲测")))
+        target = self._resolve_round(round)
+        if target is None:
+            return Err(SdkError(tr("errors.noRound", default="还没有可测的轮次：先跑一轮。")))
+        if not (target / "samples.jsonl").exists():
+            return Err(SdkError(f"{target.name} 还没有样本，先把这一轮跑完。"))
+        # 上游 make 允许同一轮只留一份答案；这里先拦一道，给中文的处置建议
+        if not again and (target / "human-check" / "answers.jsonl").exists():
+            return Err(SdkError(tr("errors.checkScored", default="这一轮已经有一份答案了：要重出就点「重新出一套」，旧的会归档。")))
+        args = ["make", str(target)]
+        prev = self._prev_round(target)
+        if prev is not None and (prev / "samples.jsonl").exists():
+            args += ["--against", str(prev)]
+        if int(pairs or 0) > 0:
+            args += ["--pairs", str(int(pairs))]
+        if again:
+            args.append("--again")
+        code, out = await self._tool("human_check.py", args)
+        html = target / "human-check" / "check.html"
+        if code != 0 or not html.exists():
+            tail = "\n".join([x for x in out.strip().splitlines() if x.strip()][-3:])
+            return Err(SdkError(tail or "生成盲测页失败，见日志"))
+        key = self._read_json(target / "human-check" / "key.json", {}) or {}
+        items = key.get("items") or []
+        n_pair = sum(1 for i in items if isinstance(i, dict) and i.get("kind") == "pair")
+        return Ok({
+            "round": target.name,
+            "against": prev.name if prev is not None and (prev / "samples.jsonl").exists() else "",
+            "pairs": n_pair,
+            "singles": len(items) - n_pair,
+            "html": str(html),
+        })
+
+    @ui.action(label=tr("actions.openHumanCheck.label", default="打开盲测页"), group="run", order=51)
+    @plugin_entry(
+        id="open_human_check",
+        name=tr("entries.openHumanCheck.name", default="打开盲测页"),
+        description=tr("entries.openHumanCheck.description", default="在浏览器里打开已生成的盲测页（file:// 即可作答）。"),
+        llm_result_fields=["path"],
+    )
+    async def open_human_check(self, **_):
+        # 取「最近一个真的出过盲测页」的轮次，而不是最新轮次：可能只给旧轮出过题
+        found = self._human_check_round()
+        html = found / "human-check" / "check.html" if found else None
+        if html is None or not html.exists():
+            return Err(SdkError(tr("errors.noCheck", default="还没有生成盲测页：先点「生成真人盲测页」。")))
+        path = str(html.resolve())
+        # 只允许打开本项目里的页面，别的路径一律不开
+        if not path.startswith(str(self._project.resolve())):
+            return Err(SdkError("盲测页不在运行目录里，拒绝打开"))
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(path)  # type: ignore[attr-defined]
+            else:
+                import subprocess
+                subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path])
+        except Exception as exc:  # noqa: BLE001
+            return Err(SdkError(f"打不开盲测页: {exc}"))
+        return Ok({"path": path})
+
+    @ui.action(label=tr("actions.scoreHumanCheck.label", default="按答案评分"), group="run", order=52, refresh_context=True)
+    @plugin_entry(
+        id="score_human_check",
+        name=tr("entries.scoreHumanCheck.name", default="按答案评分"),
+        description=tr("entries.scoreHumanCheck.description", default="把盲测页给出的结果文件内容粘进来，算出真人对比结论。"),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "answers": {"type": "string", "description": tr("schema.answers", default="盲测页「下载结果文件」的内容，或「复制结果」的文本")},
+                "round": {"type": "string", "description": tr("schema.round", default="轮次名（r3 或 3），留空取最新")},
+            },
+        },
+        llm_result_fields=["pairs", "singles", "says"],
+    )
+    async def score_human_check(self, answers: str = "", round: str = "", **_):
+        # 留空时优先给「已经出过盲测页」的那一轮评分，而不是最新一轮
+        target = self._resolve_round(round) if str(round or "").strip() else (self._human_check_round() or self._latest_round())
+        if target is None:
+            return Err(SdkError(tr("errors.noRound", default="还没有可测的轮次：先跑一轮。")))
+        hd = target / "human-check"
+        if not (hd / "key.json").exists():
+            return Err(SdkError(tr("errors.noCheck", default="还没有生成盲测页：先点「生成真人盲测页」。")))
+        text = (answers or "").strip()
+        if not text:
+            return Err(SdkError("答案为空：先把盲测页给的结果贴进来"))
+        if len(text) > 2_000_000:
+            return Err(SdkError("答案文本太大，不像是盲测页给出的结果文件"))
+        # 上游 score 用 --answers 读文件（正则抽 JSON、校验 check id），落一个临时文件最稳
+        upload = hd / "answers-upload.json"
+        upload.write_text(text, encoding="utf-8")
+        code, out = await self._tool("human_check.py", ["score", str(target), "--answers", str(upload)])
+        if code != 0:
+            tail = "\n".join([x for x in out.strip().splitlines() if x.strip()][-3:])
+            return Err(SdkError(tail or "评分失败，见日志"))
+        summary = self._human_check_summary(target)
+        if not summary:
+            return Err(SdkError("评分没有产出结果，见日志"))
+        return Ok(summary)

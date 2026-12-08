@@ -42,6 +42,41 @@ persona ──▶ static lint (free, instant)
 - **No score farming**: scenario pools are locked; used scenarios never repeat, so a re-test uses
   fresh material.
 
+### What 0.2.1 adds: the person check in the panel
+
+Upstream's `human_check.py` is the step that puts a person in front of the replies: the same message
+answered by two rounds side by side with the sides shuffled, plus a batch of single replies judged on
+whether they read like a person. 0.2.1 wires up `make` + pasted answers + `score`. It deliberately
+**does not wire up `serve`** — that starts a local HTTP server and blocks until someone finishes,
+which is not worth a two-hour process inside a panel. With `post` empty the page offers *download the
+results file / copy the results*, so answering it from `file://` works end to end.
+
+New "Person check (human_check)" card:
+
+1. **Make the check page** — builds a set for the latest round and adds `--against` the previous
+   scored round automatically (24 pairs + 16 singles by default; 30 singles when there is no earlier
+   round). Files land in `rN/human-check/{check.html,key.json,page.json}`.
+2. **Open the check page** — in the system browser; only pages inside the run directory are opened,
+   anything else is refused.
+3. **Score the answers** — paste what the page produced (results file, or the copied text), `score`
+   runs and the panel reads `result.json` back: the p value and `newer / older / no difference`, the
+   single-reply pass rate, the share the reviewers passed but the person did not, and upstream's
+   `says` lines verbatim.
+
+One answer set per round: making a new page over an answered round is refused; use *Ask a new set*,
+which archives the old directory as `human-check-N`. The pasted text is stored as
+`human-check/answers-upload.json` and handed to `--answers` as a file — no shell, no rewriting.
+
+The five vendored scripts also get upstream's `100755` mode back (`gen_samples` / `lint_samples` /
+`make_scenarios` / `merge_reviews` / `split_batches`; `human_check.py` stays `100644`). Blobs are
+unchanged; only the index mode differs, because on Windows `core.filemode=false` makes a plain
+`chmod` invisible to git — `git update-index --chmod=+x` is the way. A test now pins these six modes
+so a future whole-directory replacement cannot silently drop them again.
+
+Tests 74 → 90 (14 orchestration + 2 vendor contracts). Beyond unit tests there is a real end-to-end
+run: two synthetic rounds in a temp dir → `make` produces 24 pairs + 16 singles → a fabricated answer
+set → `score` yields the p value and verdict → the panel snapshot reads it back.
+
 ### What 0.2.0 follows from upstream
 
 Upstream `Eas00000n/persona-loop` pushed three more commits on 2026-12-07. This release replaces the
@@ -67,8 +102,8 @@ What you can see in the panel:
 
 Not wired into the panel yet (the scripts ship with the plugin):
 
-- `scripts/human_check.py` — the blind human check (`serve` / `make` / `score`). Serving it, collecting
-  answers and scoring inside the panel is the next release.
+- `human_check.py serve` — the server mode that collects answers while the person works. 0.2.1 takes
+  the offline route (`make` + pasted answers); `serve` is not wired up.
 - `gen_samples.py --vary / --vary-seed` — appends a note at request time to mirror a production
   wrapper. The panel does not pass it yet.
 
@@ -236,7 +271,7 @@ Local install (either):
 Tests:
 
 ```bash
-python -m unittest discover -s tests -t .   # 74 unit tests, offline (key isolation, URL policy, prompt contract, panel contract, round planning, resume guards, verdict atomicity, child env, wire format, vendor snapshot + CLI contract, flat i18n)
+python -m unittest discover -s tests -t .   # 90 unit tests, offline (key isolation, URL policy, prompt contract, panel contract, round planning, resume guards, verdict atomicity, child env, wire format, vendor snapshot/exec bit + CLI contract, person check make/score, flat i18n)
 python -m tests.smoke_pipeline               # full pipeline smoke test, offline, includes the final-check branch
 ```
 
@@ -247,7 +282,7 @@ templates produced by `neko-plugin setup-repo --git --github-actions` (they carr
 ```bash
 neko-plugin check . --release              # manifest, permissions, clean working tree
 git push                                   # let verify.yml go green before tagging
-git tag v0.2.0 && git push origin v0.2.0   # release.yml builds the .neko-plugin and creates the Release
+git tag v0.2.1 && git push origin v0.2.1   # release.yml builds the .neko-plugin and creates the Release
 ```
 
 The Release is built by the reusable workflow
@@ -269,9 +304,10 @@ attestation; the Market submission itself happens at <https://market.project-nek
 - **Without a brief the in-character rate is meaningless**: the panel marks it "not judged".
 - **The mechanical counts are shown in upstream's English**: the `flags` from `lint_samples.py` are
   displayed verbatim, not translated — translating them would be rewriting upstream's criteria.
-- **The blind human check has no panel entry point**: upstream `scripts/human_check.py` ships with the
-  plugin, but you run `serve` / `make` / `score` yourself under `vendor/persona-loop/`. Serving it,
-  collecting answers and scoring inside the panel is planned for the next release.
+- **The person check needs a person**: the panel can build the page and score the answers, but
+  answering means sending `rN/human-check/check.html` to someone (`serve`, which collects answers live,
+  is not wired up). The page is only built for the latest round; to score an older round, run
+  `vendor/persona-loop/scripts/human_check.py score` yourself.
 - **On the Anthropic wire format the reviewer needs its own URL**: review only speaks OpenAI's
   `/chat/completions`, so pointing it at the Anthropic endpoint returns 400; the preflight refuses.
 - **Custom scenarios (`--custom / --fresh`) have no panel entry point**: you have to call the

@@ -35,6 +35,20 @@ done
 Windows 上 `git hash-object` 会受 `core.autocrlf` 影响，想比原始字节就加 `--no-filters`：
 `git hash-object --no-filters vendor/persona-loop/scripts/gen_samples.py`。
 
+## 文件模式
+
+上游把 `gen_samples.py`、`lint_samples.py`、`make_scenarios.py`、`merge_reviews.py`、`split_batches.py`
+记成 `100755`，`human_check.py` 是 `100644`。本仓库一开始在 Windows 上复制，模式位全落成了 `100644`；
+0.2.1 把这五个补回 `100755`（只改 index 里的模式，blob 不变）。核对：
+
+```bash
+git ls-files -s vendor/persona-loop/scripts        # 上面五个 100755，human_check.py 100644
+git -C /tmp/persona-loop ls-tree -r 9446167 -- scripts
+```
+
+Windows 的 `core.filemode=false` 会让普通 `chmod` 进不了 git，改模式得走
+`git update-index --chmod=+x <path>`。`tests/test_core.py` 里有一条测试盯住这六个模式。
+
 ## 没有收录的上游内容
 
 上游还有 `docs/`（流程图、读数说明、画图脚本）、`examples/`（`ali-catcafe/` 与 `formula-test/` 两套实测数据）、

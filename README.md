@@ -32,6 +32,22 @@
 - **病根与处方**：26 个标签每个都对应「表现 / 该动人设哪一句 / 常见根因」，不是给个分数就完事。
 - **防刷分**：场景有 lock 文件，用过的不会再抽；改完人设换新场景复测。
 
+### 0.2.1 把真人盲测接进面板
+
+上游 `human_check.py` 是「把人放到回复面前」的那一步：同一句话、两轮的回复并排，侧别随机；外加一批单条判「像不像真人」。0.2.1 只接 `make` + 粘贴答案 + `score`，**不接 `serve`**——那是起一个本地 HTTP 服务、阻塞等人答完，面板里挂一个两小时的进程不值当。页面在 `post` 为空时自带「下载结果文件 / 复制结果」，`file://` 打开就能答完并导出。
+
+面板新增「真人盲测」卡片：
+
+1. **生成盲测页**：给最新一轮出题，自动带 `--against` 上一个已评分的轮次（默认 24 组对比 + 16 条单条；没有上一轮就是 30 条单条）。产物在 `rN/human-check/{check.html,key.json,page.json}`。
+2. **打开盲测页**：用系统默认浏览器打开；只允许打开运行目录里的页面，别的路径直接拒绝。
+3. **按答案评分**：把页面结束时给的结果文件内容（或「复制结果」的文本）贴进面板，跑 `score`，读回 `result.json`：对比题的 p 值与 `newer / older / no difference`、单条通过率、「审稿过了但真人没过」的比例，以及上游 `says` 的原始结论。
+
+同一轮只留一份答案：已有 `answers.jsonl` 时再生成会被拦下，改走「重新出一套」（旧目录改名 `human-check-N` 归档）。粘贴的答案原文落到 `human-check/answers-upload.json`，`--answers` 用的是这个文件，不经 shell、不改写。
+
+另外把 `vendor` 里五个脚本的可执行位补成上游的 `100755`（`gen_samples` / `lint_samples` / `make_scenarios` / `merge_reviews` / `split_batches`；`human_check.py` 仍是 `100644`）。内容 blob 与上游逐个相同，这次只动 index 里的模式位——Windows 的 `core.filemode=false` 让普通 `chmod` 进不了 git，得走 `git update-index --chmod=+x`。`tests/test_core.py` 加了一条断言盯住这六个模式，免得下次整目录替换又丢掉。
+
+测试 74 → 90（14 条编排层 + 2 条 vendor 契约）。除了单测，还有一条真实端到端：临时目录造两轮样本 → `make` 出 24 对比 + 16 单条 → 伪造一份答案 → `score` 出 p 值与结论 → 面板快照读回。
+
 ### 0.2.0 跟上了上游的三次改进
 
 上游 `Eas00000n/persona-loop` 在 2026-12-07 又推了三个提交，这一版把 `vendor` 快照从 `1707689` 整目录换到 `9446167`（21 个文件，逐 blob 校验 0 处不一致）：
@@ -48,7 +64,7 @@
 
 还没接进面板的上游能力（脚本都随包，可以直接在 `vendor/persona-loop/` 下用）：
 
-- `scripts/human_check.py`：真人盲测（`serve` / `make` / `score`）。面板里起本地服务、收答案、算一致性是下一版的事，这一版没有入口。
+- `human_check.py serve`：起本地服务、边答边收。0.2.1 接的是 `make` + 粘贴答案这条离线路径，`serve` 不接。
 - `gen_samples.py --vary / --vary-seed`：在请求时追加说明以复刻线上包装。面板暂不传。
 
 ### 0.1.4 修掉的事
@@ -150,7 +166,7 @@ persona_loop_studio/
 测试：
 
 ```bash
-python -m unittest discover -s tests -t .   # 74 个单测，不联网（Key 隔离、URL 策略、prompt 契约、面板契约、轮次规划/续跑守卫、续跑计费与 review_mode、判词原子写入、子进程环境、接口格式、vendor 快照与 CLI 参数、i18n 扁平键）
+python -m unittest discover -s tests -t .   # 90 个单测，不联网（Key 隔离、URL 策略、prompt 契约、面板契约、轮次规划/续跑守卫、续跑计费与 review_mode、判词原子写入、子进程环境、接口格式、vendor 快照/可执行位与 CLI 参数、真人盲测 make/score、i18n 扁平键）
 python -m tests.smoke_pipeline               # 整链路烟测，不联网，含最终验收分支
 ```
 
@@ -161,7 +177,7 @@ python -m tests.smoke_pipeline               # 整链路烟测，不联网，含
 ```bash
 neko-plugin check . --release     # 发版前自检：清单、权限、仓库整洁度
 git push                          # 推 tag 之前先让 verify.yml 跑绿
-git tag v0.2.0 && git push origin v0.2.0   # release.yml 构建 .neko-plugin 并建 Release
+git tag v0.2.1 && git push origin v0.2.1   # release.yml 构建 .neko-plugin 并建 Release
 ```
 
 Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-market-release.yml@main`
@@ -174,7 +190,7 @@ Release 由复用工作流 `Project-N-E-K-O/N.E.K.O/.github/workflows/plugin-mar
 - **手动改 `plugin.toml` 的默认值只对没被面板保存过的键生效**：第一次点「保存设置」会把当时全部默认值写进 `settings.json`，此后这些键由面板接管。
 - **审稿人不是人**：它的一致性靠二次意见估计，不保证绝对准确。分数绝对值意义有限，趋势和标签分布才是重点。
 - **「本轮机械统计」是上游脚本的英文原文**：`lint_samples.py` 的 `flags` 直接显示，没有翻译；改它等于改上游口径。
-- **真人盲测没有面板入口**：上游 `scripts/human_check.py` 随包，但要自己在 `vendor/persona-loop/` 下用 `serve` / `make` / `score`；面板里起服务、收答案、算一致性留给下一版。
+- **真人盲测要有人来答**：面板能出题、能按答案评分，但答题得把 `rN/human-check/check.html` 发给一个人做完（`serve` 那条「边答边收」没接）。答案只能按最新一轮生成，历史轮次要评分就直接用 `vendor/persona-loop/scripts/human_check.py score`。
 - **走 Anthropic 格式时审稿必须另填地址**：审稿只发 OpenAI 兼容的 `/chat/completions`，同一个 Anthropic 地址会 400，预检直接拦下。
 - **没有 brief 时 persona 指标不可信**：面板会标成「未判定」，历史里也按轮次标注当时有没有 brief。
 - **自定义场景（`--custom / --fresh`）没有面板入口**：要按角色补场景，得直接改上游脚本调用，或在 `scenarios.lock.json` 里加。

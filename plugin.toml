@@ -3,12 +3,13 @@ id = "persona_loop_studio"
 name = "人设调校台"
 type = "plugin"
 passive = true
-version = "0.2.0"
+version = "0.2.1"
 entry = "plugin.plugins.persona_loop_studio:PersonaLoopStudio"
 
 description = """
 给自己猫娘调人设的开发工具。把 persona-loop 的「发场景 → 批量出样本 → 盲审打分 → 定位病根 → 改人设 → 复测」做成一个向导面板：
 自动切场景、并发跑样本、用独立的审稿模型盲评、按标签聚合出「哪一句人设话在拖后腿」，并给出可执行的修改处方。
+0.2.1 起还能出上游的「真人盲测」：同一句话两轮回复左右并排、侧别随机，答完把结果贴回面板就得到 p 值与结论。
 它不接管日常对话、不注入提示词、不改变她的行为——只在你打开面板时才工作，属于调试工具而非运行期插件。
 评测口径、rubric 与出样本脚本来自 Eas0n 的 persona-loop（MIT），本插件只做编排与呈现，随包副本未修改（出处与校验方式见 vendor/persona-loop/UPSTREAM.md）。
 """

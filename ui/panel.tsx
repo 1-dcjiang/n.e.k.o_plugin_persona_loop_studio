@@ -87,6 +87,17 @@ type StudioState = {
   scores?: Record<string, any>
   hints?: Hint[]
   sample_lint?: { flags?: string[]; moves?: Array<{ move?: string; share?: number }>; samples?: number }
+  human_check?: {
+    round?: string
+    against?: string
+    asked?: number
+    has_page?: boolean
+    answered?: number
+    pairs?: { new?: number; old?: number; same?: number; p?: number; verdict?: string }
+    singles?: { pass?: number; fail?: number; estimated?: number }
+    says?: string[]
+    report?: string
+  }
   history?: Array<{ round?: string; human_pass?: number; persona_pass?: number; samples?: number; review_mode?: string }>
   resume?: { blocked?: boolean; reason?: string }
   workdir?: string
@@ -121,6 +132,11 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
   const scores = safe.scores || {}
   const hints = Array.isArray(safe.hints) ? safe.hints : []
   const sampleLint = safe.sample_lint || {}
+  const human = safe.human_check || {}
+  const hcPairs = human.pairs || {}
+  const hcSingles = human.singles || {}
+  const hcSays = Array.isArray(human.says) ? human.says : []
+  const hcScored = typeof human.answered === "number"
   const lintFlags = Array.isArray(sampleLint.flags) ? sampleLint.flags : []
   const lintMoves = Array.isArray(sampleLint.moves) ? sampleLint.moves : []
   const history = Array.isArray(safe.history) ? safe.history : []
@@ -136,6 +152,7 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
   const [reviewerBaseUrl, setReviewerBaseUrl] = props.useLocalState("reviewerBaseUrl", settings.reviewer_base_url || "")
   const [reviewerKey, setReviewerKey] = props.useLocalState("reviewerKey", "")
   const [brief, setBrief] = props.useLocalState("briefDraft", safe.brief?.text || "")
+  const [hcAnswers, setHcAnswers] = props.useLocalState("hcAnswers", "")
 
   const busy = run.status === "running"
 
@@ -504,6 +521,93 @@ export default function PersonaLoopStudioPanel(props: PluginSurfaceProps<StudioS
             ) : null}
           </Stack>
         )}
+      </Card>
+
+      <Card title={t("panel.human.title")}>
+        <Stack>
+          <Text>{t("panel.human.tip")}</Text>
+          {hcScored || human.has_page ? (
+            <KeyValue
+              items={[
+                {
+                  label: t("panel.human.round"),
+                  value: human.against ? `${human.round} vs ${human.against}` : human.round || "-",
+                },
+                {
+                  label: t("panel.human.answered"),
+                  value: `${human.answered ?? 0} / ${human.asked ?? 0}`,
+                },
+                ...(hcPairs.new !== undefined || hcPairs.old !== undefined
+                  ? [
+                      {
+                        label: t("panel.human.pairs"),
+                        value: `${hcPairs.new ?? 0} : ${hcPairs.old ?? 0} · p=${hcPairs.p ?? "-"}${
+                          hcPairs.verdict ? ` · ${hcPairs.verdict}` : ""
+                        }`,
+                      },
+                    ]
+                  : []),
+                ...(hcSingles.pass !== undefined || hcSingles.fail !== undefined
+                  ? [
+                      {
+                        label: t("panel.human.singles"),
+                        value: `${hcSingles.pass ?? 0} / ${(hcSingles.pass ?? 0) + (hcSingles.fail ?? 0)}${
+                          hcSingles.estimated !== undefined ? ` · ${pct(hcSingles.estimated)}` : ""
+                        }`,
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          ) : (
+            <EmptyState title={t("panel.human.empty")} description={t("panel.human.emptyBody")} />
+          )}
+
+          {hcSays.length > 0 ? (
+            <Stack>
+              {hcSays.map((say) => (
+                <Text key={say}>{say}</Text>
+              ))}
+            </Stack>
+          ) : null}
+
+          <Toolbar>
+            <ToolbarGroup>
+              <Button
+                tone={human.has_page ? "neutral" : "primary"}
+                disabled={busy}
+                onClick={() => call("human_check", { again: hcScored })}
+              >
+                {hcScored ? t("panel.human.remake") : t("panel.human.make")}
+              </Button>
+              <Button tone="neutral" disabled={!human.has_page} onClick={() => call("open_human_check")}>
+                {t("panel.human.open")}
+              </Button>
+            </ToolbarGroup>
+            <ToolbarGroup>
+              <Button
+                tone="success"
+                disabled={!human.has_page || !hcAnswers.trim()}
+                onClick={async () => {
+                  const res = await call("score_human_check", { answers: hcAnswers })
+                  if (res) setHcAnswers("")
+                }}
+              >
+                {t("panel.human.score")}
+              </Button>
+            </ToolbarGroup>
+          </Toolbar>
+
+          <Field label={t("panel.human.answers")}>
+            <Textarea
+              value={hcAnswers}
+              rows={4}
+              placeholder={t("panel.human.answersPlaceholder")}
+              onChange={(event: any) => setHcAnswers(event?.target?.value ?? event ?? "")}
+            />
+          </Field>
+          <Tip>{t("panel.human.handoff")}</Tip>
+        </Stack>
       </Card>
 
       <Card title={t("panel.history.title")}>

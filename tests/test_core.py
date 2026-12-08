@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -379,6 +380,34 @@ class VendorSnapshot(unittest.TestCase):
             src = self._script(script)
             missing = [f for f in flags if f'"{f}"' not in src]
             self.assertEqual(missing, [], f"{script} 少了我们用的参数: {missing}")
+
+
+    def test_human_check_cli_matches_what_we_call(self):
+        """0.2.1 接的 make / score：子命令、--against、--again、--pairs、--answers 都得在。"""
+        src = self._script("human_check.py")
+        for token in ('"make"', '"score"', '"--against"', '"--again"', '"--pairs"', '"--answers"'):
+            self.assertIn(token, src)
+
+    def test_vendor_scripts_keep_upstream_exec_bit(self):
+        """上游五个脚本是 100755，human_check.py 是 100644。
+
+        Windows 上 core.filemode=false，普通 chmod 不会进 index；这里直接看 index 里的模式。
+        """
+        try:
+            out = subprocess.run(
+                ["git", "ls-files", "-s", "vendor/persona-loop/scripts"],
+                cwd=ROOT, capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("没有 git，或不在 git 仓库里")
+        modes = {}
+        for line in out.splitlines():
+            meta, path = line.split("\t", 1)
+            modes[Path(path).name] = meta.split()[0]
+        executable = {"gen_samples.py", "lint_samples.py", "make_scenarios.py", "merge_reviews.py", "split_batches.py"}
+        expected = {name: ("100755" if name in executable else "100644")
+                    for name in ("gen_samples.py", "human_check.py", "lint_samples.py",
+                                 "make_scenarios.py", "merge_reviews.py", "split_batches.py")}
+        self.assertEqual(modes, expected)
 
 
 if __name__ == "__main__":
